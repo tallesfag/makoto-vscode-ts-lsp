@@ -38,6 +38,10 @@ const physical = (uri: vscode.Uri): vscode.Uri => {
     const p = parseNodeTabQuery(uri.query).path;
     if (p) return vscode.Uri.parse(p);
   }
+  if (uri.scheme === NAMESPACE_TAB_SCHEME) {
+    const r = parseNamespaceTabQuery(uri.query).root;
+    if (r) return vscode.Uri.parse(r);
+  }
   return uri.with({ scheme: "file" });
 };
 const projected = (uri: vscode.Uri): vscode.Uri => uri.with({ scheme });
@@ -233,6 +237,40 @@ export function activate(context: vscode.ExtensionContext): void {
     return clientPromise;
   }
 
+  const draftStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 95);
+  const updateDraftBadge = (
+    uri: vscode.Uri,
+    persistedMode?: string,
+    rawDiags?: Array<{ range: Range; message: string; severity?: number }>,
+  ): void => {
+    if (rawDiags) {
+      diagnostics.set(
+        uri,
+        rawDiags.map(
+          (item) =>
+            new vscode.Diagnostic(
+              new vscode.Range(
+                item.range.start.line,
+                item.range.start.character,
+                item.range.end.line,
+                item.range.end.character,
+              ),
+              item.message,
+              toSeverity(item.severity),
+            ),
+        ),
+      );
+    }
+    if (persistedMode === "shadow_draft") {
+      draftStatusBar.text = "$(warning) Emme: Salvo em rascunho seguro (corrija o erro para ativar no grafo)";
+      draftStatusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+      draftStatusBar.show();
+    } else if (persistedMode === "canonical") {
+      diagnostics.delete(uri);
+      draftStatusBar.hide();
+    }
+  };
+
   class ProjectionFileSystem implements vscode.FileSystemProvider {
     private readonly events = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
     readonly onDidChangeFile = this.events.event;
@@ -267,8 +305,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
       await requests.run(key, async () => {
         const service = await engine(uri);
-        await writeProjection(service, physical(uri).toString(), content, doc?.version);
+        const reply = await writeProjection(service, physical(uri).toString(), content, doc?.version);
         if (doc) synchronizedVersions.set(key, doc.version);
+        updateDraftBadge(uri, reply?.persisted_mode, reply?.diagnostics);
       });
     }
     readDirectory(): [string, vscode.FileType][] {
@@ -316,7 +355,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const text = new TextDecoder("utf-8", { fatal: true }).decode(content);
       await requests.run(key, async () => {
         const service = await engine(vscode.Uri.parse(root));
-        await service.request("emme/updateNamespaceBuffer", { uri: root, ns, text });
+        const reply = await service.request("emme/updateNamespaceBuffer", { uri: root, ns, text }) as {
+          persisted_mode?: string;
+          diagnostics?: Array<{ range: Range; message: string; severity?: number }>;
+        };
+        updateDraftBadge(uri, reply?.persisted_mode, reply?.diagnostics);
         explorer?.refresh();
       });
     }
@@ -488,6 +531,7 @@ export function activate(context: vscode.ExtensionContext): void {
   ];
 
   context.subscriptions.push(
+    draftStatusBar,
     provider,
     nsProvider,
     diagnostics,
@@ -566,34 +610,118 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.languages.registerHoverProvider(selector, {
       provideHover: async (document, position) => {
-        const range = document.getWordRangeAtPosition(position);
-        if (!range) return undefined;
-        const version = document.version;
-        await synchronize(document);
+        const range = document.getWordRangeAtPosition(position, /[A-Za-z0-9_:]+/);
+        const lineText = document.lineAt(position.line).text;
         const service = await engine(document.uri);
         const result = await service.request("textDocument/hover", {
           textDocument: { uri: physical(document.uri).toString() },
           position: { line: position.line, character: position.character },
+          lineText,
         }) as { contents?: string | null };
-        return result?.contents
-          ? new vscode.Hover(new vscode.MarkdownString(result.contents), document.version === version ? range : undefined)
-          : undefined;
+        if (!result?.contents) return undefined;
+        const md = new vscode.MarkdownString(result.contents);
+        md.isTrusted = false;
+        return new vscode.Hover(md, range);
       },
     }),
-    vscode.languages.registerCompletionItemProvider(selector, {
-      provideCompletionItems: async (document) => {
-        await synchronize(document);
-        const service = await engine(document.uri);
-        const reply = await service.request("textDocument/completion", {
-          textDocument: { uri: physical(document.uri).toString() },
-        }) as { items: Array<{ label: string; detail: string }> };
-        return reply.items.map((item) => {
-          const completion = new vscode.CompletionItem(item.label, vscode.CompletionItemKind.Function);
-          completion.detail = item.detail;
-          return completion;
-        });
+    vscode.languages.registerCompletionItemProvider(
+      selector,
+      {
+        provideCompletionItems: async (document, position) => {
+          const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+          const service = await engine(document.uri);
+          const reply = await service.request("textDocument/completion", {
+            textDocument: { uri: physical(document.uri).toString() },
+            position: { line: position.line, character: position.character },
+            linePrefix,
+          }) as {
+            items: Array<{
+              label: string;
+              kind?: number;
+              detail?: string;
+              documentation?: string | { kind?: string; value: string };
+              insertText?: string;
+              insertTextFormat?: number;
+              filterText?: string;
+              sortText?: string;
+            }>;
+          };
+          const toKind = (k?: number): vscode.CompletionItemKind => {
+            switch (k) {
+              case 2: return vscode.CompletionItemKind.Method;
+              case 3: return vscode.CompletionItemKind.Function;
+              case 9: return vscode.CompletionItemKind.Module;
+              case 13: return vscode.CompletionItemKind.Enum;
+              case 20: return vscode.CompletionItemKind.EnumMember;
+              case 22: return vscode.CompletionItemKind.Struct;
+              default: return vscode.CompletionItemKind.Function;
+            }
+          };
+          return reply.items.map((item) => {
+            const completion = new vscode.CompletionItem(item.label, toKind(item.kind));
+            if (item.detail) completion.detail = item.detail;
+            if (item.documentation) {
+              const docVal = typeof item.documentation === "string" ? item.documentation : item.documentation.value;
+              completion.documentation = new vscode.MarkdownString(docVal);
+            }
+            if (item.insertText) {
+              completion.insertText =
+                item.insertTextFormat === 2
+                  ? new vscode.SnippetString(item.insertText)
+                  : item.insertText;
+            }
+            if (item.filterText) completion.filterText = item.filterText;
+            if (item.sortText) completion.sortText = item.sortText;
+            return completion;
+          });
+        },
       },
-    }),
+      ":",
+      ".",
+    ),
+    vscode.languages.registerSignatureHelpProvider(
+      selector,
+      {
+        provideSignatureHelp: async (document, position) => {
+          const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+          const service = await engine(document.uri);
+          const reply = await service.request("textDocument/signatureHelp", {
+            textDocument: { uri: physical(document.uri).toString() },
+            position: { line: position.line, character: position.character },
+            linePrefix,
+          }) as {
+            signatures?: Array<{
+              label: string;
+              documentation?: string | { value: string };
+              parameters?: Array<{ label: string; documentation?: string }>;
+            }>;
+            activeSignature?: number;
+            activeParameter?: number;
+          } | null;
+          if (!reply?.signatures?.length) return undefined;
+          const help = new vscode.SignatureHelp();
+          help.activeSignature = reply.activeSignature ?? 0;
+          help.activeParameter = reply.activeParameter ?? 0;
+          help.signatures = reply.signatures.map((sig) => {
+            const docVal =
+              typeof sig.documentation === "string"
+                ? sig.documentation
+                : sig.documentation?.value;
+            const info = new vscode.SignatureInformation(
+              sig.label,
+              docVal ? new vscode.MarkdownString(docVal) : undefined,
+            );
+            info.parameters = (sig.parameters ?? []).map(
+              (p) => new vscode.ParameterInformation(p.label, p.documentation || undefined),
+            );
+            return info;
+          });
+          return help;
+        },
+      },
+      "(",
+      ",",
+    ),
     vscode.languages.registerDocumentSymbolProvider(selector, {
       provideDocumentSymbols: async (document) => {
         await synchronize(document);

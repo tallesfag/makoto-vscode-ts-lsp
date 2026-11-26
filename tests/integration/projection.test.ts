@@ -162,9 +162,13 @@ test("drafts stay queryable, invalid updates preserve the last valid graph and c
     const recovered = await client.request("emme/updateProjection", { uri, text: original, version: 2 }) as { valid: boolean; diagnostics: unknown[] };
     expect(recovered.valid).toBe(true);
     expect(recovered.diagnostics).toEqual([]);
-    const completion = await client.request("textDocument/completion", { textDocument: { uri } }) as { items: Array<{ label: string; detail: string }> };
+    const completion = await client.request("textDocument/completion", { textDocument: { uri } }) as {
+      items: Array<{ label: string; detail: string; documentation?: { value?: string }; data?: { id?: string } }>;
+    };
     const somar = completion.items.find((item) => item.label === "somar");
-    expect(somar?.detail).toMatch(/^fn[0-9a-f]{8}$/);
+    expect(somar?.detail).toContain("somar");
+    expect(somar?.data?.id).toMatch(/^fn[0-9a-f]{8}$/);
+    expect(somar?.documentation?.value).toContain("Usage");
     const symbols = await client.request("textDocument/documentSymbol", { textDocument: { uri } }) as Array<{ name: string; id: string }>;
     expect(symbols.some((item) => item.name === "somar")).toBe(true);
     expect(await readFile(main, "utf8")).toBe(CANONICAL);
@@ -173,3 +177,76 @@ test("drafts stay queryable, invalid updates preserve the last valid graph and c
     await rm(directory, { recursive: true, force: true });
   }
 }, 15000);
+
+test("Core stdlib IntelliSense (terminal::write, files::, Vec::, dot methods, signatureHelp) and shadow draft survival across restart", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "emme-intellisense-"));
+  const main = join(directory, "main.mw");
+  await writeFile(main, CANONICAL);
+  const uri = pathToFileURL(main).toString();
+  const client = new EmmeEngineClient(lspBinary());
+  const broken = "MAIN << f64:\n    let somar(1.0f64\n-\n";
+  try {
+    await client.start(pathToFileURL(directory).toString());
+    const term = await client.request("textDocument/completion", {
+      textDocument: { uri },
+      position: { line: 1, character: 14 },
+      linePrefix: "    terminal::",
+    }) as { items: Array<{ label: string; documentation?: { value?: string } }> };
+    expect(term.items.some((i) => i.label === "write" && i.documentation?.value?.includes("terminal::write"))).toBe(true);
+    expect(term.items.some((i) => i.label === "read")).toBe(true);
+
+    const files = await client.request("textDocument/completion", {
+      textDocument: { uri },
+      position: { line: 1, character: 11 },
+      linePrefix: "    files::",
+    }) as { items: Array<{ label: string }> };
+    expect(files.items.some((i) => i.label === "read")).toBe(true);
+
+    const vecs = await client.request("textDocument/completion", {
+      textDocument: { uri },
+      position: { line: 1, character: 9 },
+      linePrefix: "    Vec::",
+    }) as { items: Array<{ label: string }> };
+    expect(vecs.items.some((i) => i.label === "new")).toBe(true);
+
+    const dots = await client.request("textDocument/completion", {
+      textDocument: { uri },
+      position: { line: 1, character: 10 },
+      linePrefix: "    items.",
+    }) as { items: Array<{ label: string }> };
+    expect(dots.items.some((i) => i.label === "len")).toBe(true);
+    expect(dots.items.some((i) => i.label === "ln")).toBe(true);
+
+    const hover = await client.request("textDocument/hover", {
+      textDocument: { uri },
+      position: { line: 1, character: 16 },
+      lineText: "    terminal::write(x).",
+    }) as { contents?: string | null };
+    expect(hover.contents).toContain("terminal::write");
+    expect(hover.contents).toContain("Usage");
+
+    const sig = await client.request("textDocument/signatureHelp", {
+      textDocument: { uri },
+      position: { line: 1, character: 10 },
+      linePrefix: "    somar(",
+    }) as { activeParameter: number; signatures: Array<{ label: string; parameters: Array<{ label: string }> }> };
+    expect(sig.activeParameter).toBe(0);
+    expect(sig.signatures[0].parameters.length).toBe(2);
+
+    const saved = await writeProjection(client, uri, new TextEncoder().encode(broken), 1);
+    expect(saved?.persisted_mode).toBe("shadow_draft");
+    expect(await readFile(main, "utf8")).toBe(CANONICAL);
+  } finally {
+    client.stop();
+  }
+
+  const client2 = new EmmeEngineClient(lspBinary());
+  try {
+    await client2.start(pathToFileURL(directory).toString());
+    const restored = new TextDecoder().decode(await readProjection(client2, uri));
+    expect(restored).toBe(broken);
+  } finally {
+    client2.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 20000);

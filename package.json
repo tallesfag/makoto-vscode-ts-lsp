@@ -3,7 +3,7 @@
   "publisher": "makoto",
   "displayName": "Emme Language Support",
   "description": "VS Code bridge for the always-on Rust Emme Engine and LSP service.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "private": true,
   "license": "MIT",

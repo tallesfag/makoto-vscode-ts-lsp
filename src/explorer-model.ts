@@ -4,6 +4,7 @@ export interface NsNode {
   label: string;
   kind?: string;
   id?: string;
+  signature?: string;
   rev?: number;
   ns_id?: string;
   path?: string;

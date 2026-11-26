@@ -243,6 +243,8 @@ export async function saveExpansion(
 
   let reply: {
     saved: boolean;
+    persisted_mode?: string;
+    error?: string;
     text?: string;
     node_id?: string;
     label?: string;
@@ -263,6 +265,14 @@ export async function saveExpansion(
     syncContextAndVisuals(uri);
     showRedStatus(message);
     void vscode.window.showErrorMessage(`Emme save failed: ${message}`);
+    return;
+  }
+
+  if (reply.persisted_mode === "shadow_draft" || !reply.saved) {
+    const message = reply.error ?? "Salvo em rascunho seguro (corrija o erro para ativar no grafo)";
+    store.markSaveError(uri, block.id, message);
+    syncContextAndVisuals(uri);
+    showRedStatus(`Salvo em rascunho seguro: ${message}`);
     return;
   }
 

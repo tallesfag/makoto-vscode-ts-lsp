@@ -65,6 +65,17 @@ export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
       item.iconPath = new vscode.ThemeIcon(ENTITY_ICONS[node.kind ?? "fn"] ?? "symbol-file");
       item.contextValue = "emmeEntity";
       item.description = formatEntityDescription(node);
+      if (node.signature || node.id) {
+        const md = new vscode.MarkdownString();
+        if (node.signature) md.appendCodeblock(node.signature, "emme");
+        const meta: string[] = [];
+        if (node.id) meta.push(`ID: \`${node.id}\``);
+        if (node.rev !== undefined) meta.push(`rev: \`r${node.rev}\``);
+        if (node.has_contract) meta.push("contract");
+        if (node.has_utest) meta.push("utest");
+        if (meta.length > 0) md.appendMarkdown(meta.join(" · "));
+        item.tooltip = md;
+      }
       if (node.path) {
         const nodeUri = vscode.Uri.parse(
           buildNodeTabUriString(node.label, vscode.Uri.file(node.path).toString(), node.id),
