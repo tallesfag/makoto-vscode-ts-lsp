@@ -1,0 +1,111 @@
+{
+  "name": "makoto-ts-lsp",
+  "publisher": "makoto",
+  "displayName": "Emme Language Support",
+  "description": "VS Code bridge for the Rust Emme language service.",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "vscode": ">=1.90.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:emme", "onFileSystem:emme"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [{
+      "id": "emme",
+      "aliases": ["Emme", "emme"],
+      "extensions": [".mw"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "emme",
+      "scopeName": "source.emme",
+      "path": "./syntaxes/emme.tmLanguage.json"
+    }],
+    "configuration": {
+      "title": "Emme",
+      "properties": {
+        "emme.enginePath": {
+          "type": "string",
+          "default": "emme-engine-lsp",
+          "description": "Path to the emme-engine-lsp executable."
+        },
+        "emme.engineArgs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Additional arguments passed to emme-engine-lsp."
+        }
+      }
+    },
+    "commands": [{
+      "command": "emme.openProjection",
+      "title": "Emme: Open Editable Projection"
+    }, {
+      "command": "emme.restartLanguageServer",
+      "title": "Emme: Restart Language Server"
+    }, {
+      "command": "emme.expandAtCursor",
+      "title": "Emme: Expand Function at Cursor"
+    }, {
+      "command": "emme.expansion.edit",
+      "title": "Emme: Edit Expansion"
+    }, {
+      "command": "emme.expansion.save",
+      "title": "Emme: Save Expansion"
+    }, {
+      "command": "emme.expansion.cancel",
+      "title": "Emme: Cancel Expansion"
+    }, {
+      "command": "emme.explorer.refresh",
+      "title": "Emme: Refresh Namespaces"
+    }],
+    "keybindings": [{
+      "command": "emme.expandAtCursor",
+      "key": "ctrl+w",
+      "when": "editorTextFocus && editorLangId == emme && !emmeExpansionActive"
+    }, {
+      "command": "emme.expansion.edit",
+      "key": "ctrl+w",
+      "when": "editorTextFocus && emmeExpansionActive && emmeExpansionReadMode"
+    }, {
+      "command": "emme.expansion.save",
+      "key": "ctrl+s",
+      "when": "editorTextFocus && emmeExpansionActive && !emmeExpansionReadMode"
+    }, {
+      "command": "emme.expansion.cancel",
+      "key": "ctrl+r",
+      "when": "editorTextFocus && emmeExpansionActive"
+    }],
+    "viewsContainers": {
+      "activitybar": [{
+        "id": "emme-explorer",
+        "title": "Emme",
+        "icon": "$(symbol-namespace)"
+      }]
+    },
+    "views": {
+      "emme-explorer": [{
+        "id": "emmeNamespaces",
+        "name": "Namespaces"
+      }]
+    },
+    "colors": [{
+      "id": "emme.expansionBackground",
+      "description": "Background for inline function expansion",
+      "defaults": { "dark": "#ffffff10", "light": "#00000008", "highContrast": "#ffffff20" }
+    }]
+  },
+  "scripts": {
+    "test": "bun test tests/unit tests/integration",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "bun build src/extension.ts --outfile dist/extension.js --target=node --external vscode"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "bun-types": "^1.2.0",
+    "typescript": "^5.7.0"
+  }
+}

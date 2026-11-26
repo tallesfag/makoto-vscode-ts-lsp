@@ -1,0 +1,47 @@
+name: Project tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - name: Check persistent harness unit and integration tests
+        run: bash scripts/ci.sh tooling
+      - name: Run product unit, integration, checks and build when implemented
+        shell: bash
+        run: |
+          if [ -f package.json ]; then
+            bun install --frozen-lockfile
+            for stage in unit integration check build; do
+              bash scripts/ci.sh "$stage"
+            done
+          else
+            for directory in src components bridges adapters arch; do
+              if [ -d "$directory" ] && find "$directory" -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' \) -print -quit | grep -q .; then
+                echo "::error::Product sources exist without the required product manifest/test gates."
+                exit 2
+              fi
+            done
+            echo "::notice::Product is not implemented. Only harness tests ran; no product validation is claimed."
+          fi
+      - name: Retain test receipts and full logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence
+          path: tests/logs/
+          if-no-files-found: error

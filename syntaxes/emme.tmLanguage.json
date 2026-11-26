@@ -1,0 +1,74 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage.json/master/tmlanguage.json",
+  "name": "Emme",
+  "scopeName": "source.emme",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#metadata" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#identities" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.emme", "match": "//.*$" },
+        { "name": "comment.block.emme", "begin": "!:", "end": ":!" }
+      ]
+    },
+    "metadata": {
+      "patterns": [
+        {
+          "name": "meta.function.emme",
+          "begin": "\\[\\s*(fn_id|owner|linked|fn_conf|test|secure|sandbox|no-panic)\\b",
+          "end": "\\]",
+          "patterns": [
+            { "name": "entity.name.tag.emme", "match": "\\b(fn_id|owner|linked|fn_conf|test|secure|sandbox|no-panic)\\b" },
+            { "name": "constant.other.emme.identity", "match": "\\b(?:fn|attr|ns|closure|linker|file)[0-9a-f]{16}\\b" },
+            { "name": "string.quoted.double.emme", "match": "\\\"[^\\\"]*\\\"" }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.double.emme", "begin": "\\\"", "end": "\\\"", "patterns": [{ "name": "constant.character.escape.emme", "match": "\\\\." }] },
+        { "name": "string.quoted.single.emme", "begin": "'", "end": "'", "patterns": [{ "name": "constant.character.escape.emme", "match": "\\\\." }] }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.integer.emme", "match": "\\b(?:0|[1-9][0-9_]*)\\b" },
+        { "name": "constant.numeric.float.emme", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [{
+        "name": "keyword.control.emme",
+        "match": "\\b(?:MAIN|CONF|POOL|EVENT|LISTEN|LABELS|fn|utest|contract|ensure|require|let|mut|copy|move|async|await|loop|match|if|else|where|return|pub|impl|trait|struct|enum|type|as|in|out|secure|editable|sandbox|no-panic|true|false|none)\\b"
+      }]
+    },
+    "types": {
+      "patterns": [{
+        "name": "support.type.emme",
+        "match": "\\b(?:bool|char|str|string|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|Self|Result|Option|Vec|String)\\b"
+      }]
+    },
+    "identities": {
+      "patterns": [{ "name": "constant.other.emme.identity", "match": "\\b(?:fn|attr|ns|closure|linker|file)[0-9a-f]{16}\\b" }]
+    },
+    "functions": {
+      "patterns": [
+        { "name": "entity.name.function.emme", "match": "(?<=\\bfn\\s+)[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "entity.name.function.call.emme", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+      ]
+    },
+    "operators": {
+      "patterns": [{ "name": "keyword.operator.emme", "match": "<<|>>|==|!=|<=|>=|&&|\\|\\||\\+|-|\\*|/|%|&|\\||\\^|~|=" }]
+    }
+  }
+}
