@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { EmmeEngineClient } from "./engine-client.js";
 import { readProjection, writeProjection } from "./projection-client.js";
 import { DocumentRequests, canApplyProjection, projectionEdit } from "./document-sync.js";
-import { registerExpansion } from "./expansion.js";
+import { registerExpansion, getActive, isApplyingProjection } from "./expansion.js";
 import { registerExplorer } from "./explorer.js";
 
 const scheme = "emme";
@@ -59,6 +59,7 @@ class ProjectionFileSystem implements vscode.FileSystemProvider {
     return readProjection(service, physical(uri).toString());
   }
   async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
+    if (getActive()?.uri === uri.toString()) throw vscode.FileSystemError.NoPermissions("Finish the expansion (Ctrl+S or Cancel) before saving the document");
     await requests.run(uri.toString(), async () => {
       const service = await engine(uri);
       await writeProjection(service, physical(uri).toString(), content);
@@ -94,6 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   const synchronize = async (document: vscode.TextDocument): Promise<void> => {
     const key = document.uri.toString();
+    if (isApplyingProjection() || getActive()?.uri === key) return;
     clearTimeout(pending.get(key)); pending.delete(key);
     await requests.run(key, async () => {
       if (document.isClosed) return;
@@ -117,6 +119,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const validate = (document: vscode.TextDocument): void => {
     if (document.uri.scheme !== scheme) return;
     const key = document.uri.toString();
+    if (isApplyingProjection() || getActive()?.uri === key) return;
     clearTimeout(pending.get(key));
     pending.set(key, setTimeout(async () => {
       pending.delete(key);
@@ -157,7 +160,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const selector: vscode.DocumentSelector = [{ scheme, language: "emme" }];
   context.subscriptions.push(
     vscode.window.onDidChangeVisibleTextEditors((editors) => { for (const editor of editors) void openProjection(editor.document); }),
-    vscode.commands.registerCommand("emme.openProjection", async () => {
+    vscode.commands.registerCommand("emme.openProjection", async (target?: vscode.Uri) => {
+      if (target) {
+        const view = await vscode.workspace.openTextDocument(target.with({ scheme }));
+        await vscode.languages.setTextDocumentLanguage(view, "emme");
+        await vscode.window.showTextDocument(view, { preview: false });
+        return;
+      }
       const doc = vscode.window.activeTextEditor?.document;
       if (doc) await openProjection(doc);
     }),

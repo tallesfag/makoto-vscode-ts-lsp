@@ -12,6 +12,10 @@ export interface ExpansionState {
 }
 
 let active: ExpansionState | undefined;
+let removing = false;
+let applying = false;
+
+export function isApplyingProjection(): boolean { return applying; }
 let decorationType: vscode.TextEditorDecorationType | undefined;
 let codeLensEmitter = new vscode.EventEmitter<void>();
 
@@ -54,7 +58,8 @@ function clearDecoration(): void {
 }
 
 async function removeExpansion(): Promise<void> {
-  if (!active) return;
+  if (!active || removing) return;
+  removing = true;
   const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === active!.uri);
   if (document) {
     const edit = new vscode.WorkspaceEdit();
@@ -64,6 +69,7 @@ async function removeExpansion(): Promise<void> {
   }
   clearDecoration();
   active = undefined;
+  removing = false;
   await vscode.commands.executeCommand("setContext", "emmeExpansionActive", false);
   await vscode.commands.executeCommand("setContext", "emmeExpansionReadMode", false);
   codeLensEmitter.fire();
@@ -112,23 +118,39 @@ export async function enterEditMode(): Promise<void> {
 }
 
 export async function saveExpansion(engine: EmmeEngineClient): Promise<void> {
-  if (!active || active.readMode) return;
-  const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === active!.uri);
+  if (!active) return;
+  const uri = active.uri;
+  const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
   if (!document) return;
-  const lines: string[] = [];
+  const rawLines: string[] = [];
   for (let i = active.startLine; i <= active.endLine && i < document.lineCount; i++) {
-    lines.push(document.lineAt(i).text.replace(/^    /, ""));
+    rawLines.push(document.lineAt(i).text.replace(/^    /, ""));
   }
-  const text = lines.join("\n");
+  let bodyLines = rawLines;
+  let newLabel: string | undefined;
+  const headerMatch = (rawLines[0] ?? "").match(/^\s*\S+\s+([A-Za-z_]\w*)\s*[=(]/);
+  if (headerMatch && rawLines[rawLines.length - 1]?.trim() === "-") {
+    if (headerMatch[1] !== active.label) newLabel = headerMatch[1];
+    bodyLines = rawLines.slice(1, -1);
+  }
+  const text = bodyLines.join("\n");
   const physicalUri = document.uri.with({ scheme: "file" }).toString();
+  let reply: { saved: boolean; text?: string };
   try {
-    await engine.request("emme/saveExpansion", { uri: physicalUri, label: active.label, text, rev: active.rev });
+    reply = await engine.request("emme/saveExpansion", { uri: physicalUri, label: active.label, text, rev: active.rev, ...(newLabel ? { new_label: newLabel } : {}) }) as typeof reply;
     vscode.window.showInformationMessage(`Emme: saved ${active.label}`);
   } catch (e) {
     vscode.window.showErrorMessage(`Emme save failed: ${String(e)}`);
     return;
   }
   await removeExpansion();
+  const refreshed = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
+  if (refreshed && reply.text && refreshed.getText() !== reply.text) {
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(refreshed.uri, new vscode.Range(0, 0, refreshed.lineCount, 0), reply.text);
+    applying = true;
+    try { await vscode.workspace.applyEdit(edit); } finally { applying = false; }
+  }
 }
 
 export async function cancelExpansion(): Promise<void> {
@@ -141,6 +163,10 @@ export function registerExpansion(context: vscode.ExtensionContext, getEngine: (
     vscode.commands.registerCommand("emme.expansion.edit", enterEditMode),
     vscode.commands.registerCommand("emme.expansion.save", async () => saveExpansion(await getEngine())),
     vscode.commands.registerCommand("emme.expansion.cancel", cancelExpansion),
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (!active || removing || event.document.uri.toString() !== active.uri) return;
+      if (event.document.lineCount <= active.endLine) void cancelExpansion();
+    }),
     vscode.languages.registerCodeLensProvider({ scheme: "emme", language: "emme" }, {
       onDidChangeCodeLenses: codeLensEmitter.event,
       provideCodeLenses: (document) => getCodeLenses(document),

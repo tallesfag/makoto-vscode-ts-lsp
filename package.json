@@ -60,7 +60,50 @@
     }, {
       "command": "emme.explorer.refresh",
       "title": "Emme: Refresh Namespaces"
+    }, {
+      "command": "emme.createNamespace",
+      "title": "Emme: New Namespace"
+    }, {
+      "command": "emme.createFunction",
+      "title": "Emme: New Function"
+    }, {
+      "command": "emme.createStruct",
+      "title": "Emme: New Struct"
+    }, {
+      "command": "emme.createEnum",
+      "title": "Emme: New Enum"
+    }, {
+      "command": "emme.createTrait",
+      "title": "Emme: New Trait"
     }],
+    "menus": {
+      "view/title": [{
+        "command": "emme.createNamespace",
+        "when": "view == emmeNamespaces",
+        "group": "navigation"
+      }],
+      "view/item/context": [{
+        "command": "emme.createNamespace",
+        "when": "view == emmeNamespaces && !viewItem",
+        "group": "1_create@1"
+      }, {
+        "command": "emme.createFunction",
+        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "group": "1_create@2"
+      }, {
+        "command": "emme.createStruct",
+        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "group": "1_create@3"
+      }, {
+        "command": "emme.createEnum",
+        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "group": "1_create@4"
+      }, {
+        "command": "emme.createTrait",
+        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "group": "1_create@5"
+      }]
+    },
     "keybindings": [{
       "command": "emme.expandAtCursor",
       "key": "ctrl+w",
@@ -72,7 +115,7 @@
     }, {
       "command": "emme.expansion.save",
       "key": "ctrl+s",
-      "when": "editorTextFocus && emmeExpansionActive && !emmeExpansionReadMode"
+      "when": "editorTextFocus && emmeExpansionActive"
     }, {
       "command": "emme.expansion.cancel",
       "key": "ctrl+r",
