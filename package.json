@@ -2,14 +2,21 @@
   "name": "makoto-ts-lsp",
   "publisher": "makoto",
   "displayName": "Emme Language Support",
-  "description": "VS Code bridge for the Rust Emme language service.",
-  "version": "0.1.0",
+  "description": "VS Code bridge for the always-on Rust Emme Engine and LSP service.",
+  "version": "0.2.1",
   "type": "module",
   "private": true,
   "license": "MIT",
   "engines": { "vscode": ">=1.90.0" },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:emme", "onFileSystem:emme"],
+  "activationEvents": [
+    "onLanguage:emme",
+    "onFileSystem:emme",
+    "onFileSystem:emme-node",
+    "onFileSystem:emme-ns",
+    "onView:emmeNamespaces",
+    "onView:emmeSidebarNamespaces"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "languages": [{
@@ -43,26 +50,33 @@
       "command": "emme.openProjection",
       "title": "Emme: Open Editable Projection"
     }, {
+      "command": "emme.openNamespaceTab",
+      "title": "Emme: Open Namespace Tab"
+    }, {
       "command": "emme.restartLanguageServer",
       "title": "Emme: Restart Language Server"
+    }, {
+      "command": "emme.expandOrClose",
+      "title": "Emme: Expand or Close Block at Cursor"
     }, {
       "command": "emme.expandAtCursor",
       "title": "Emme: Expand Function at Cursor"
     }, {
-      "command": "emme.expansion.edit",
-      "title": "Emme: Edit Expansion"
-    }, {
       "command": "emme.expansion.save",
-      "title": "Emme: Save Expansion"
+      "title": "Emme: Save Expanded Block"
+    }, {
+      "command": "emme.expansion.discard",
+      "title": "Emme: Discard Expanded Block"
     }, {
       "command": "emme.expansion.cancel",
       "title": "Emme: Cancel Expansion"
     }, {
       "command": "emme.explorer.refresh",
-      "title": "Emme: Refresh Namespaces"
+      "title": "Emme: Refresh Namespaces",
+      "icon": "$(refresh)"
     }, {
       "command": "emme.createNamespace",
-      "title": "Emme: New Namespace",
+      "title": "Criar Namespace",
       "icon": "$(new-folder)"
     }, {
       "command": "emme.createFunction",
@@ -84,28 +98,36 @@
     "menus": {
       "view/title": [{
         "command": "emme.createNamespace",
-        "when": "view == emmeNamespaces",
-        "group": "navigation"
+        "when": "view == emmeNamespaces || view == emmeSidebarNamespaces",
+        "group": "navigation@1"
+      }, {
+        "command": "emme.explorer.refresh",
+        "when": "view == emmeNamespaces || view == emmeSidebarNamespaces",
+        "group": "navigation@2"
       }],
       "view/item/context": [{
         "command": "emme.createNamespace",
-        "when": "view == emmeNamespaces && !viewItem",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && (viewItem == emmeMain || viewItem == emmeNamespace || !viewItem)",
         "group": "1_create@1"
       }, {
+        "command": "emme.openNamespaceTab",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && viewItem == emmeNamespace",
+        "group": "1_create@0"
+      }, {
         "command": "emme.createFunction",
-        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && viewItem == emmeNamespace",
         "group": "1_create@2"
       }, {
         "command": "emme.createStruct",
-        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && viewItem == emmeNamespace",
         "group": "1_create@3"
       }, {
         "command": "emme.createEnum",
-        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && viewItem == emmeNamespace",
         "group": "1_create@4"
       }, {
         "command": "emme.createTrait",
-        "when": "view == emmeNamespaces && viewItem == emmeNamespace",
+        "when": "(view == emmeNamespaces || view == emmeSidebarNamespaces) && viewItem == emmeNamespace",
         "group": "1_create@5"
       }]
     },
@@ -114,35 +136,50 @@
       "key": "ctrl+w",
       "when": "editorTextFocus && editorLangId == emme && !emmeExpansionActive"
     }, {
-      "command": "emme.expansion.edit",
-      "key": "ctrl+w",
-      "when": "editorTextFocus && emmeExpansionActive && emmeExpansionReadMode"
-    }, {
       "command": "emme.expansion.save",
       "key": "ctrl+s",
-      "when": "editorTextFocus && emmeExpansionActive"
+      "when": "editorTextFocus && editorLangId == emme && emmeExpansionActive"
     }, {
-      "command": "emme.expansion.cancel",
-      "key": "ctrl+r",
-      "when": "editorTextFocus && emmeExpansionActive"
+      "command": "emme.expansion.discard",
+      "key": "escape",
+      "when": "editorTextFocus && editorLangId == emme && emmeExpansionActive"
     }],
     "viewsContainers": {
       "activitybar": [{
-        "id": "emme-explorer",
+        "id": "emmeSidebar",
         "title": "Emme",
         "icon": "$(symbol-namespace)"
       }]
     },
     "views": {
-      "emme-explorer": [{
+      "explorer": [{
         "id": "emmeNamespaces",
-        "name": "Namespaces"
+        "name": "Emme",
+        "visibility": "visible",
+        "order": -1
+      }],
+      "emmeSidebar": [{
+        "id": "emmeSidebarNamespaces",
+        "name": "Emme",
+        "visibility": "visible"
       }]
     },
     "colors": [{
       "id": "emme.expansionBackground",
-      "description": "Background for inline function expansion",
+      "description": "Background tint for inline function expansion blocks",
       "defaults": { "dark": "#ffffff10", "light": "#00000008", "highContrast": "#ffffff20" }
+    }, {
+      "id": "emme.borderRed",
+      "description": "Error border for failed utest/contract checks or unsaved close attempts",
+      "defaults": { "dark": "#ef4444", "light": "#dc2626", "highContrast": "#ff4d4f" }
+    }, {
+      "id": "emme.borderBlue",
+      "description": "Contract border for blocks with an attached Emme contract",
+      "defaults": { "dark": "#3b82f6", "light": "#2563eb", "highContrast": "#60a5fa" }
+    }, {
+      "id": "emme.borderYellow",
+      "description": "Warning border for blocks without an attached utest",
+      "defaults": { "dark": "#eab308", "light": "#ca8a04", "highContrast": "#facc15" }
     }]
   },
   "scripts": {

@@ -33,19 +33,21 @@ fi
 [ -f "$vsix" ] || { echo "vsix not found: $vsix" >&2; exit 1; }
 if [ -n "$engine" ]; then
   [ -x "$engine" ] || { echo "engine is not executable: $engine" >&2; exit 1; }
-  "$engine" --help >/dev/null 2>&1 || true
 fi
 
 detect() {
   case "$target" in
     native|flatpak|snap) echo "$target"; return ;;
   esac
-  if command -v code >/dev/null 2>&1 && [ ! -L "$(command -v code)" -o -e /var/lib/flatpak/app/com.visualstudio.code ]; then
-    if flatpak list --app 2>/dev/null | grep -q '^com\.visualstudio\.code'; then echo flatpak; return; fi
+  if command -v flatpak >/dev/null 2>&1 && flatpak info com.visualstudio.code >/dev/null 2>&1; then
+    echo flatpak; return
   fi
-  if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^code\b'; then echo snap; return; fi
+  if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^code\b'; then
+    echo snap; return
+  fi
   echo native
 }
+
 channel="$(detect)"
 echo "editor channel: $channel"
 
@@ -64,7 +66,7 @@ case "$channel" in
     ;;
   flatpak)
     command -v flatpak >/dev/null || { echo "flatpak missing" >&2; exit 1; }
-    flatpak run com.visualstudio.code.commandline --install-extension "$vsix" --force
+    flatpak run com.visualstudio.code --install-extension "$vsix" --force
     # The sandbox cannot execute host binaries by default. The supported layout is
     # copying the engine into the sandbox's own filesystem, then pointing the setting there.
     if [ -n "$engine" ]; then

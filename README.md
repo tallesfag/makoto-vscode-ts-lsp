@@ -16,14 +16,14 @@ Build the Rust language service first (workspace `emme-host` package):
 
 ```bash
 cargo build --release \
-  --manifest-path /home/tallesfag/Documentos/PROJECTS/makoto-emme-engine/Cargo.toml \
+  --manifest-path ../makoto-emme-engine/Cargo.toml \
   -p emme-host --bin emme-engine-lsp
 ```
 
 Install the bridge dependencies and build the extension:
 
 ```bash
-cd /home/tallesfag/Documentos/PROJECTS/makoto-ts-lsp
+cd makoto-vscode-ts-lsp
 TMPDIR="$PWD/.tmp" BUN_INSTALL_CACHE_DIR="$PWD/.bun-cache" bun install
 bun run typecheck
 bun run build
@@ -32,12 +32,12 @@ bun run build
 The generated extension bundle is `dist/extension.js`. During development,
 open this project in VS Code and use the extension host workflow to launch the
 extension. The package is independent from the Emme runtime; the extension
-starts the language service when a `.mw` document is open.
+starts the language service when an Emme workspace is open.
 
 To launch it directly in a development Extension Host:
 
 ```bash
-code --extensionDevelopmentPath=/home/tallesfag/Documentos/PROJECTS/makoto-ts-lsp
+code --extensionDevelopmentPath="$PWD"
 ```
 
 Press `F5` after opening the project if you prefer the VS Code debugger.
@@ -69,17 +69,23 @@ Set `emme.enginePath` in VS Code settings to the binary built above:
 
 ```json
 {
-  "emme.enginePath": "/home/tallesfag/Documentos/PROJECTS/makoto-emme-engine/target/release/emme-engine-lsp",
+  "emme.enginePath": "<path-to-makoto-emme-engine>/target/release/emme-engine-lsp",
   "emme.engineArgs": []
 }
 ```
 
 The default value is `emme-engine-lsp`, which works when the executable is on
 `PATH`. `EMME_ENGINE_LSP` can also provide the path for development tooling.
-The bridge starts the process with stdio JSON-RPC, negotiates reactive editor
-API version 3 and forwards projection reads, versioned changes and save requests.
-Diagnostics and cross-document projection patches arrive inside each update
-response; the stdio server keeps no second document cache and pushes nothing.
+The bridge starts `emme-engine-lsp` over stdio JSON-RPC, negotiates reactive editor API version 3 with live daemon push (`pushEvents: true`), and forwards projection reads, versioned changes, inline expansion saves, and virtual namespace tab edits. When `emme-engine-headless` is active for the workspace, any edit made by an AI agent (`emme-api`) or external editor pushes `emme/nodeChanged`, `emme/verificationResult`, and `emme/treeChanged` notifications immediately to VS Code without polling.
+
+### Key UX workflows
+
+- **Emme Explorer (top of Explorer sidebar)**: displays only `main` (without `.mw`) and created Namespaces + their mapped entities, separated natively from standard workspace files. Use **Criar Namespace** in the view title bar to create a namespace; click a namespace to open an editable `emme-ns:` virtual tab where typing a function immediately maps it into `<ns>/<id>.mw`.
+- **Inline Expansion (`Ctrl+W` / `Ctrl+S` / `Esc`)**:
+  - `Ctrl+W` outside an expanded block expands the target function inline for editing; `Ctrl+W` inside a clean expanded block closes it cleanly; `Ctrl+W` inside an unsaved expanded block blocks closing with a red border and red error message.
+  - `Ctrl+S` inside an expanded block saves only that node, runs JIT `utest` + contracts, propagates changes across open tabs/Explorer, updates borders, and keeps the block open.
+  - `Esc` discards unsaved inline edits and closes the block.
+- **Layered Visual Borders**: Red (highest priority: failed `utest`/contract or blocked unsaved close), Blue left border (attached contract), Yellow border (missing `utest` unless `[test-warning='none']`; coexists with Blue).
 
 The current server also exposes document symbols, completion, hover and
 definition requests. The Rust library's `EditorSession` owns the documents,
@@ -135,8 +141,8 @@ A small Bun fixture separately checks standard LSP initialization. The engine ha
 for assembling an editor snapshot; the real binary can be tested with:
 
 ```bash
-cargo test --offline --manifest-path /home/tallesfag/Documentos/PROJECTS/emme_engine/Cargo.toml --bin emme-engine-lsp
-cargo test --offline --manifest-path /home/tallesfag/Documentos/PROJECTS/emme_engine/Cargo.toml --test lsp_api
+cargo test --offline --manifest-path ../makoto-emme-engine/Cargo.toml --bin emme-engine-lsp
+cargo test --offline --manifest-path ../makoto-emme-engine/Cargo.toml --test lsp_api
 ```
 
 Read [architecture](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md) and

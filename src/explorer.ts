@@ -1,41 +1,79 @@
 import * as vscode from "vscode";
 import type { EmmeEngineClient } from "./engine-client.js";
+import {
+  buildNamespaceTabUriString,
+  buildNodeTabUriString,
+  formatEntityDescription,
+  IDENT_PATTERN,
+  normalizeExplorerTree,
+  NsNode,
+} from "./explorer-model.js";
 
-export interface NsNode { label: string; kind?: string; rev?: number; ns_id?: string; path?: string; children?: NsNode[] }
-
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const ENTITY_ICONS: Record<string, string> = { fn: "symbol-function", struct: "symbol-struct", enum: "symbol-enum", trait: "symbol-interface", contract: "symbol-event" };
+const ENTITY_ICONS: Record<string, string> = {
+  fn: "symbol-function",
+  struct: "symbol-struct",
+  enum: "symbol-enum",
+  trait: "symbol-interface",
+  contract: "symbol-event",
+};
 
 export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
-  private _onDidChange = new vscode.EventEmitter<NsNode | undefined>();
+  private readonly _onDidChange = new vscode.EventEmitter<NsNode | undefined>();
   readonly onDidChangeTreeData = this._onDidChange.event;
   private tree: NsNode[] = [];
 
-  constructor(private getEngine: () => Promise<EmmeEngineClient>, private getUri: () => string | undefined) {}
+  constructor(
+    private readonly getEngine: () => Promise<EmmeEngineClient>,
+    private readonly getAnchorUri: () => Promise<string | undefined>,
+  ) {}
 
-  refresh(): void { this._onDidChange.fire(undefined); }
+  refresh(): void {
+    this._onDidChange.fire(undefined);
+  }
 
   getTreeItem(node: NsNode): vscode.TreeItem {
-    const item = new vscode.TreeItem(
-      node.label,
-      node.kind === "namespace" || node.kind === "main" ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
-    );
+    const hasChildren = (node.children?.length ?? 0) > 0;
+    const collapsible =
+      node.kind === "namespace" || (node.kind === "main" && hasChildren)
+        ? vscode.TreeItemCollapsibleState.Expanded
+        : vscode.TreeItemCollapsibleState.None;
+
+    const item = new vscode.TreeItem(node.label, collapsible);
     if (node.kind === "error") {
       item.iconPath = new vscode.ThemeIcon("warning");
       item.contextValue = "emmeError";
     } else if (node.kind === "main") {
       item.iconPath = new vscode.ThemeIcon("home");
       item.contextValue = "emmeMain";
-      item.command = { command: "emme.openProjection", title: "Open" };
+      const targetUri = node.path
+        ? vscode.Uri.parse(buildNodeTabUriString("main", vscode.Uri.file(node.path).toString(), "main"))
+        : undefined;
+      item.command = {
+        command: "emme.openProjection",
+        title: "Open main",
+        arguments: targetUri ? [targetUri] : [],
+      };
     } else if (node.kind === "namespace") {
       item.iconPath = new vscode.ThemeIcon("symbol-namespace");
       item.contextValue = "emmeNamespace";
+      item.command = {
+        command: "emme.openNamespaceTab",
+        title: "Open Namespace",
+        arguments: [node],
+      };
     } else {
       item.iconPath = new vscode.ThemeIcon(ENTITY_ICONS[node.kind ?? "fn"] ?? "symbol-file");
       item.contextValue = "emmeEntity";
-      item.description = `rev ${node.rev ?? 0}`;
+      item.description = formatEntityDescription(node);
       if (node.path) {
-        item.command = { command: "emme.openProjection", title: "Open", arguments: [vscode.Uri.file(node.path).with({ scheme: "emme" })] };
+        const nodeUri = vscode.Uri.parse(
+          buildNodeTabUriString(node.label, vscode.Uri.file(node.path).toString(), node.id),
+        );
+        item.command = {
+          command: "emme.openProjection",
+          title: "Open",
+          arguments: [nodeUri],
+        };
       }
     }
     return item;
@@ -43,53 +81,111 @@ export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
 
   async getChildren(element?: NsNode): Promise<NsNode[]> {
     if (element) return element.children ?? [];
-    const uri = this.getUri();
+    const uri = await this.getAnchorUri();
     if (!uri) return [];
     try {
       const engine = await this.getEngine();
-      this.tree = await engine.request("emme/namespaces", { uri }) as NsNode[];
-    } catch { this.tree = [{ label: "Emme engine offline — run Emme: Restart Language Server", kind: "error" }]; }
+      const raw = await engine.request("emme/namespaces", { uri }) as NsNode[];
+      this.tree = normalizeExplorerTree(raw);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.tree = [{ label: `Emme engine error: ${detail}`, kind: "error" }];
+    }
     return this.tree;
   }
 }
 
-export function registerExplorer(context: vscode.ExtensionContext, getEngine: () => Promise<EmmeEngineClient>, getUri: () => string | undefined): void {
-  const explorer = new EmmeExplorer(getEngine, getUri);
-  const requireUri = (): string | undefined => {
-    const uri = getUri();
-    if (!uri) void vscode.window.showWarningMessage("Emme: open an Emme document first");
+export function registerExplorer(
+  context: vscode.ExtensionContext,
+  getEngine: () => Promise<EmmeEngineClient>,
+  getAnchorUri: () => Promise<string | undefined>,
+): EmmeExplorer {
+  const explorer = new EmmeExplorer(getEngine, getAnchorUri);
+
+  const requireUri = async (): Promise<string | undefined> => {
+    const uri = await getAnchorUri();
+    if (!uri) void vscode.window.showWarningMessage("Emme: open an Emme workspace folder first");
     return uri;
   };
+
   const askLabel = (prompt: string): Thenable<string | undefined> =>
-    vscode.window.showInputBox({ prompt, validateInput: (v) => (IDENT.test(v) ? undefined : "Letters, digits, underscore; cannot start with a digit") });
+    vscode.window.showInputBox({
+      prompt,
+      validateInput: (v) =>
+        IDENT_PATTERN.test(v) ? undefined : "Letters, digits, underscore; cannot start with a digit",
+    });
+
+  const openNamespaceTab = async (node?: NsNode): Promise<void> => {
+    if (!node?.ns_id) return;
+    const anchor = await requireUri();
+    if (!anchor) return;
+    const tabUri = vscode.Uri.parse(buildNamespaceTabUriString(anchor, node.ns_id, node.label));
+    const doc = await vscode.workspace.openTextDocument(tabUri);
+    await vscode.languages.setTextDocumentLanguage(doc, "emme");
+    await vscode.window.showTextDocument(doc, { preview: false });
+  };
+
   const createNamespace = async (): Promise<void> => {
-    const uri = requireUri(); if (!uri) return;
-    const label = await askLabel("Namespace label"); if (!label) return;
+    const uri = await requireUri();
+    if (!uri) return;
+    const label = await askLabel("Namespace name");
+    if (!label) return;
     try {
       const engine = await getEngine();
-      await engine.request("emme/createNamespace", { uri, label });
+      const created = await engine.request("emme/createNamespace", { uri, label }) as {
+        ns_id?: string;
+        label?: string;
+      };
       explorer.refresh();
-    } catch (e) { void vscode.window.showErrorMessage(`Emme: ${String(e)}`); }
+      if (created.ns_id) {
+        await openNamespaceTab({
+          label: created.label ?? label,
+          kind: "namespace",
+          ns_id: created.ns_id,
+        });
+      }
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Emme: ${String(error)}`);
+    }
   };
+
   const createEntity = (kind: string) => async (node?: NsNode): Promise<void> => {
-    const uri = requireUri(); if (!uri) return;
+    const uri = await requireUri();
+    if (!uri) return;
     const ns = node?.ns_id ?? node?.label;
-    if (!ns) { void vscode.window.showWarningMessage("Emme: right-click a namespace to create entities"); return; }
-    const label = await askLabel(`${kind} label`); if (!label) return;
+    if (!ns) {
+      void vscode.window.showWarningMessage("Emme: select a namespace to create entities");
+      return;
+    }
+    const label = await askLabel(`${kind} name`);
+    if (!label) return;
     try {
       const engine = await getEngine();
-      const reply = await engine.request("emme/createEntity", { uri, ns, label, kind }) as { path?: string };
+      const reply = await engine.request("emme/createEntity", { uri, ns, label, kind }) as {
+        path?: string;
+      };
       explorer.refresh();
-      if (reply.path) await vscode.commands.executeCommand("emme.openProjection", vscode.Uri.file(reply.path).with({ scheme: "emme" }));
-    } catch (e) { void vscode.window.showErrorMessage(`Emme: ${String(e)}`); }
+      if (reply.path) {
+        const nodeUri = vscode.Uri.parse(
+          buildNodeTabUriString(label, vscode.Uri.file(reply.path).toString()),
+        );
+        await vscode.commands.executeCommand("emme.openProjection", nodeUri);
+      }
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Emme: ${String(error)}`);
+    }
   };
+
   context.subscriptions.push(
     vscode.window.createTreeView("emmeNamespaces", { treeDataProvider: explorer }),
+    vscode.window.createTreeView("emmeSidebarNamespaces", { treeDataProvider: explorer }),
     vscode.commands.registerCommand("emme.explorer.refresh", () => explorer.refresh()),
+    vscode.commands.registerCommand("emme.openNamespaceTab", openNamespaceTab),
     vscode.commands.registerCommand("emme.createNamespace", createNamespace),
     vscode.commands.registerCommand("emme.createFunction", createEntity("fn")),
     vscode.commands.registerCommand("emme.createStruct", createEntity("struct")),
     vscode.commands.registerCommand("emme.createEnum", createEntity("enum")),
     vscode.commands.registerCommand("emme.createTrait", createEntity("trait")),
   );
+  return explorer;
 }

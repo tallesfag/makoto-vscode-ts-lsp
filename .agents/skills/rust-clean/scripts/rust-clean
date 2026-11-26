@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""
+rust-clean: Rust code minifier and tokenizer for AI token optimization.
+Removes whitespace, blank lines, indentation, and unnecessary comments.
+Preserves strings, raw strings, attributes, and function contract rules (@contract).
+Supports post-write auto-formatting with rustfmt.
+"""
+
+import sys
+import os
+import subprocess
+import argparse
+
+def tokenize_rust(code: str):
+    i = 0
+    n = len(code)
+    tokens = []
+    
+    while i < n:
+        c = code[i]
+        
+        # Whitespace
+        if c in ' \t\r\n':
+            i += 1
+            while i < n and code[i] in ' \t\r\n':
+                i += 1
+            tokens.append(('WS', ' '))
+            continue
+
+        # Line comment or Contract comment
+        if c == '/' and i + 1 < n and code[i+1] == '/':
+            line_end = code.find('\n', i)
+            if line_end == -1:
+                line_end = n
+            comment = code[i:line_end]
+            # Preserve only contract / invariant comments
+            if "@contract" in comment or "contract:" in comment.lower() or "invariants:" in comment.lower():
+                tokens.append(('CONTRACT', comment.strip()))
+            i = line_end
+            continue
+
+        # Block comment
+        if c == '/' and i + 1 < n and code[i+1] == '*':
+            block_end = code.find('*/', i + 2)
+            if block_end == -1:
+                comment = code[i:]
+                i = n
+            else:
+                comment = code[i:block_end+2]
+                i = block_end + 2
+            if "@contract" in comment or "contract:" in comment.lower() or "invariants:" in comment.lower():
+                tokens.append(('CONTRACT', comment.strip()))
+            continue
+
+        # Attribute #[...] or #![...]
+        if c == '#' and i + 1 < n and (code[i+1] == '[' or (code[i+1] == '!' and i + 2 < n and code[i+2] == '[')):
+            start = i
+            i += 2 if code[i+1] == '[' else 3
+            depth = 1
+            while i < n and depth > 0:
+                if code[i] == '[':
+                    depth += 1
+                elif code[i] == ']':
+                    depth -= 1
+                i += 1
+            tokens.append(('ATTR', code[start:i]))
+            continue
+
+        # Raw or byte/c string: r"...", r#"..."#, b"...", br"...", br#"..."#, b'...', c"..."
+        if c in ('r', 'b', 'c') and i + 1 < n:
+            if c == 'b' and code[i+1] == "'":
+                end_idx = -1
+                if i + 3 < n and code[i+3] == "'" and code[i+2] != '\\':
+                    end_idx = i + 4
+                elif i + 2 < n and code[i+2] == '\\':
+                    q_pos = code.find("'", i + 3)
+                    if q_pos != -1 and q_pos <= i + 9:
+                        end_idx = q_pos + 1
+                if end_idx != -1:
+                    tokens.append(('LITERAL', code[i:end_idx]))
+                    i = end_idx
+                    continue
+            if c in ('b', 'c') and code[i+1] == '"':
+                start = i
+                i += 2
+                while i < n:
+                    if code[i] == '\\':
+                        i += 2
+                    elif code[i] == '"':
+                        i += 1
+                        break
+                    else:
+                        i += 1
+                tokens.append(('LITERAL', code[start:i]))
+                continue
+            r_start = i + 1 if c == 'r' else (i + 2 if c in ('b', 'c') and code[i+1] == 'r' else -1)
+            if r_start != -1 and r_start < n and (code[r_start] == '"' or code[r_start] == '#'):
+                j = r_start
+                hashes = 0
+                while j < n and code[j] == '#':
+                    hashes += 1
+                    j += 1
+                if j < n and code[j] == '"':
+                    start = i
+                    i = j + 1
+                    end_pat = '"' + ('#' * hashes)
+                    end_idx = code.find(end_pat, i)
+                    if end_idx != -1:
+                        tokens.append(('LITERAL', code[start:end_idx + len(end_pat)]))
+                        i = end_idx + len(end_pat)
+                        continue
+                    else:
+                        tokens.append(('LITERAL', code[start:]))
+                        i = n
+                        continue
+
+        # Regular string: "..."
+        if c == '"':
+            start = i
+            i += 1
+            while i < n:
+                if code[i] == '\\':
+                    i += 2
+                elif code[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            tokens.append(('LITERAL', code[start:i]))
+            continue
+
+        # Char literal: 'c' or '\c'
+        if c == "'":
+            is_char = False
+            end_idx = -1
+            if i + 2 < n and code[i+2] == "'" and code[i+1] != '\\':
+                is_char = True
+                end_idx = i + 3
+            elif i + 1 < n and code[i+1] == '\\':
+                q_pos = code.find("'", i + 2)
+                if q_pos != -1 and q_pos <= i + 8:
+                    is_char = True
+                    end_idx = q_pos + 1
+            if is_char:
+                tokens.append(('LITERAL', code[i:end_idx]))
+                i = end_idx
+                continue
+            else:
+                # Lifetime like 'a or 'static
+                start = i
+                i += 1
+                while i < n and (code[i].isalnum() or code[i] == '_'):
+                    i += 1
+                tokens.append(('LIFETIME', code[start:i]))
+                continue
+
+        # Identifiers and keywords
+        if c.isalpha() or c == '_':
+            start = i
+            while i < n and (code[i].isalnum() or code[i] == '_'):
+                i += 1
+            tokens.append(('IDENT', code[start:i]))
+            continue
+
+        # Numbers
+        if c.isdigit():
+            start = i
+            while i < n and (code[i].isalnum() or code[i] in '._'):
+                if code[i] == '.' and i + 1 < n and code[i+1] == '.':
+                    break
+                i += 1
+            tokens.append(('NUMBER', code[start:i]))
+            continue
+
+        # Multi-char operators
+        multi_ops = ['->', '=>', '::', '..=', '..', '==', '!=', '<=', '>=', '&&', '||',
+                     '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '<<', '>>']
+        matched_op = None
+        for op in multi_ops:
+            if code.startswith(op, i):
+                matched_op = op
+                break
+        if matched_op:
+            tokens.append(('OP', matched_op))
+            i += len(matched_op)
+            continue
+
+        # Single char operator or punctuation
+        tokens.append(('OP', c))
+        i += 1
+
+    return tokens
+
+def minify_tokens(tokens):
+    out = []
+    prev_kind = None
+    prev_val = None
+
+    for kind, val in tokens:
+        if kind == 'WS':
+            continue
+
+        if kind == 'CONTRACT':
+            if out and not out[-1].endswith('\n'):
+                out.append('\n')
+            out.append(val + '\n')
+            prev_kind = 'CONTRACT'
+            prev_val = val
+            continue
+
+        if kind == 'ATTR':
+            if out and not out[-1].endswith('\n'):
+                out.append('\n')
+            out.append(val + '\n')
+            prev_kind = 'ATTR'
+            prev_val = val
+            continue
+
+        need_space = False
+        if prev_kind in ('IDENT', 'NUMBER', 'LIFETIME', 'LITERAL'):
+            if kind in ('IDENT', 'NUMBER', 'LIFETIME', 'LITERAL'):
+                need_space = True
+        elif prev_val in ('let', 'mut', 'pub', 'fn', 'struct', 'enum', 'trait', 'impl', 'for', 'where', 'as', 'in', 'return', 'const', 'static', 'type', 'use', 'crate', 'super', 'async', 'await', 'dyn', 'unsafe', 'match', 'if', 'else', 'while', 'loop'):
+            if kind in ('IDENT', 'NUMBER', 'LIFETIME', 'LITERAL', 'ATTR'):
+                need_space = True
+        elif prev_kind == 'OP' and kind == 'OP':
+            if prev_val in ('<', '>', '&', '|', '+', '-', '!', '=') and val in ('<', '>', '&', '|', '+', '-', '=', '>'):
+                need_space = True
+
+        if need_space:
+            out.append(' ')
+
+        out.append(val)
+        prev_kind = kind
+        prev_val = val
+
+    return "".join(out).strip()
+
+def minify_code(code: str) -> str:
+    tokens = tokenize_rust(code)
+    return minify_tokens(tokens)
+
+def format_file_with_rustfmt(path: str):
+    cargo_bin = os.path.expanduser("~/.cargo/bin")
+    env = os.environ.copy()
+    if cargo_bin not in env.get("PATH", ""):
+        env["PATH"] = f"{cargo_bin}:{env.get('PATH', '')}"
+    cmd = ["rustfmt", "--edition", "2024", path]
+    subprocess.run(cmd, env=env, check=True)
+
+def main():
+    parser = argparse.ArgumentParser(description="Compact Rust code for AI context reduction and format with rustfmt.")
+    parser.add_argument("files", nargs="*", help="Rust source file(s) to process. Omit to read from stdin.")
+    parser.add_argument("-i", "--inplace", action="store_true", help="Modify files in place.")
+    parser.add_argument("-f", "--fmt", action="store_true", help="Format the file(s) using rustfmt.")
+    parser.add_argument("--fmt-all", action="store_true", help="Format all Rust files in repository using cargo fmt or rustfmt.")
+    parser.add_argument("-l", "--lines", type=str, default=None, help="Line range START:END (1-based inclusive) to read and minify.")
+
+    args = parser.parse_args()
+
+    if args.fmt_all:
+        cargo_bin = os.path.expanduser("~/.cargo/bin")
+        env = os.environ.copy()
+        if cargo_bin not in env.get("PATH", ""):
+            env["PATH"] = f"{cargo_bin}:{env.get('PATH', '')}"
+        try:
+            subprocess.run(["cargo", "fmt"], env=env, check=True)
+            print("Successfully formatted all Rust files with cargo fmt.")
+        except Exception:
+            for root, _, filenames in os.walk("."):
+                for fn in filenames:
+                    if fn.endswith(".rs"):
+                        p = os.path.join(root, fn)
+                        format_file_with_rustfmt(p)
+            print("Successfully formatted all Rust files with rustfmt.")
+        return
+
+    if not args.files:
+        code = sys.stdin.read()
+        print(minify_code(code))
+        return
+
+    for path in args.files:
+        if not os.path.exists(path):
+            print(f"Error: {path} not found.", file=sys.stderr)
+            sys.exit(1)
+
+        if args.fmt:
+            format_file_with_rustfmt(path)
+            print(f"Formatted {path} with rustfmt.")
+            continue
+
+        with open(path, "r", encoding="utf-8") as f:
+            if args.lines:
+                parts = args.lines.replace("-", ":").split(":")
+                start_line = max(1, int(parts[0]))
+                end_line = int(parts[1]) if len(parts) > 1 and parts[1] else start_line + 100
+                all_lines = f.readlines()
+                content = "".join(all_lines[start_line - 1 : end_line])
+                minified = minify_code(content)
+                if args.inplace:
+                    new_lines = all_lines[: start_line - 1] + [minified + "\n"] + all_lines[end_line:]
+                    with open(path, "w", encoding="utf-8") as fw:
+                        fw.writelines(new_lines)
+                print(minified)
+                continue
+            else:
+                content = f.read()
+
+        minified = minify_code(content)
+
+        if args.inplace:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(minified)
+        else:
+            print(minified)
+
+if __name__ == "__main__":
+    main()

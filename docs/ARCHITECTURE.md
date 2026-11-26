@@ -42,3 +42,17 @@ A managed file-list rename/remap emits an explicit authorized engine intent. Int
 If a native editor file operation already occurred outside the Emme broker, report/reconcile the observation; do not execute it a second time or claim a globally atomic transaction. Raw external moves can show ResourceMappingLost and a manual Remap action. Candidate search is bounded, never a silent filename-similarity replacement. Waiting for a pending pre-I/O repair must not freeze the whole UI or retry an uncertain write. Headless behavior and enforcement remain owned by the engine/runtime.
 
 Inferred immediate/planned effects are displayed facts, not editable permission grants. Plan construction is not performed I/O. The client cannot manufacture approval, capability, durable-save receipt or a successful remap by drawing it.
+
+## Always-on daemon, live push reactivity, and inline expansion — 2026-11-26
+
+- **Shared always-on Engine daemon (`emme-engine-headless`) + thin LSP bridge (`emme-engine-lsp`)**: `emme-engine-lsp` subscribes to the workspace's 0600 Unix socket (`.emme-engine/api.sock`) and forwards editor-agnostic CBOR `EngineEvent` push frames as JSON-RPC notifications (`emme/nodeChanged`, `emme/treeChanged`, `emme/verificationResult`, `textDocument/publishDiagnostics`). Any edit made by an AI agent (`emme-api`) or another editor propagates automatically to open VS Code tabs, active expanded blocks, and the Emme Explorer without polling.
+- **Emme Explorer & Virtual Namespace Tabs**: The `Emme` tree view is placed at the top of VS Code's `explorer` container (natively separated from standard workspace files/folders). It displays only `main` (without `.mw`) and created Namespaces + their mapped entities, plus a **Criar Namespace** title button. Clicking a Namespace opens an editable `emme-ns:` virtual tab backed by `emme/readNamespaceBuffer` and `emme/updateNamespaceBuffer`; typing a function header maps it immediately into `<ns>/<id>.mw` and refreshes the Explorer via `emme/treeChanged`.
+- **Multi-block `Ctrl+W` / `Ctrl+S` / `Esc` workflow**:
+  - `Ctrl+W` (strictly scoped to `editorTextFocus && editorLangId == emme`): opens an inline editable block below the call site when outside a block; closes the block cleanly when inside a saved (`dirty == false`) block; **blocks closing** with a red border and red error message when inside an unsaved (`dirty == true`) block — never falling through to `closeActiveEditor`.
+  - `Ctrl+S` inside an expanded block: sends raw unindented block lines directly to Rust (`emme/saveExpansion`, zero Emme syntax regex in TypeScript). Rust saves only the changed node, runs JIT `utest` + contracts for that owner, and broadcasts events. The expanded block remains open and clean with updated borders.
+  - `Esc` inside an expanded block: discards unsaved inline edits and closes the block.
+  - `src/expansion-state.ts` tracks `Map<string, ExpandedBlock[]>` per URI with dynamic `startLine`/`endLine` adjustment on every document edit.
+- **Layered Visual Borders (`src/decorations.ts`)**:
+  - **Red (Priority 1)**: failed `utest`/contract verification on save, or blocked `Ctrl+W` close attempt on a dirty block.
+  - **Blue (left border)**: block has an attached contract (`has_contract == true`).
+  - **Yellow (top/right/bottom border)**: block has no attached `utest` and no `[test-warning='none']`. Blue and Yellow coexist visually when a block has a contract and no `utest`.

@@ -50,3 +50,14 @@ Status: TODO implementation, owner-approved 2026-10-26.
 - [x] Integration suites rebuilt on the v3 single-canonical model (`[fn_conf ...]` + `fn<8hex>`), run against the real `emme-engine-lsp` binary; `bash scripts/ci.sh all` exit 0.
 - [x] Packaging: `scripts/package_vsix.sh` (zip-based, no vsce), `scripts/install_vscode.sh` (native/flatpak/snap channels), `scripts/make_tar_dist.sh`, `scripts/install_windows.ps1`. Linux native channel measured end-to-end: `makoto.makoto-ts-lsp@0.1.0` installed with the release engine on `PATH`.
 - [ ] Measure flatpak, snap and Windows channels on real hosts (scripts provided, environment-blocked here).
+
+## Always-on daemon push, multi-block expansion, borders & Emme Explorer — 2026-11-26
+
+- [x] Move Emme Explorer view (`emmeNamespaces`) to the top of VS Code's `explorer` container with **Criar Namespace** title action, showing only `main` (without `.mw`) and created Namespaces + mapped children.
+- [x] Add virtual editable `emme-ns:` namespace tabs backed by `emme/readNamespaceBuffer` and `emme/updateNamespaceBuffer` with real-time `emme/treeChanged` Explorer refresh.
+- [x] Rewrite inline expansion with pure testable `ExpansionStore` (`Map<string, ExpandedBlock[]>`, dynamic line tracking, zero Emme syntax regex in TS): `Ctrl+W` open/close-or-block-red, `Ctrl+S` save+verify+propagate keeping block open, `Esc` discard.
+- [x] Add `src/decorations.ts` for persistent layered Red / Blue / Yellow borders reapplied on `onDidChangeVisibleTextEditors`.
+- [x] Wire live daemon push notifications (`emme/nodeChanged`, `emme/treeChanged`, `emme/verificationResult`, `textDocument/publishDiagnostics`) into `src/extension.ts` + `src/expansion.ts` + `src/explorer.ts`.
+- [x] Harden `src/protocol.ts` (16 MiB frame bound, O(N) cursor, header limit) and `src/engine-client.ts` (per-request timeout, write cleanup, clean shutdown, safe `consume()`).
+- [x] Update `syntaxes/emme.tmLanguage.json` (8-hex IDs, 16-hex `ns`, typed numeric suffixes, `SECURE_POINTER_<N>`, PT-BR keywords) and fix `scripts/install_vscode.sh`.
+- [x] Add unit suites (`tests/unit/expansion-state.test.ts`, `tests/unit/explorer-model.test.ts`, protocol error bounds) and real E2E AI-to-LSP push test (`tests/integration/ai-push-propagation.test.ts`).

@@ -2,7 +2,7 @@
 # Package the bridge as a .vsix without vsce/npm: a vsix is a zip with two manifest parts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -f dist/extension.js ] || bun run build
+bun run build
 version=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' package.json | head -1)
 name=$(sed -n 's/.*"name": "\([^"]*\)".*/\1/p' package.json | head -1)
 publisher="${EMME_VSIX_PUBLISHER:-makoto}"

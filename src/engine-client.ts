@@ -4,16 +4,29 @@ import { encodeMessage, LspFrameParser, RpcValue } from "./protocol.js";
 
 export type EngineNotification = { method: string; params?: RpcValue };
 
+interface PendingRequest {
+  resolve: (value: RpcValue) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class EmmeEngineClient extends EventEmitter {
   private process?: ChildProcessWithoutNullStreams;
   private parser = new LspFrameParser();
   private requestId = 0;
-  private pending = new Map<number, { resolve: (value: RpcValue) => void; reject: (error: Error) => void }>();
+  private pending = new Map<number, PendingRequest>();
 
-  constructor(private readonly command: string, private readonly args: string[] = []) { super(); }
+  constructor(
+    private readonly command: string,
+    private readonly args: string[] = [],
+    private readonly timeoutMs: number = 15_000,
+  ) {
+    super();
+  }
 
   async start(rootUri: string): Promise<void> {
     if (this.process) return;
+    this.parser.reset();
     this.process = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"] });
     this.process.stdout.on("data", (chunk: Buffer) => this.consume(chunk));
     this.process.stderr.on("data", (chunk: Buffer) => this.emit("stderr", chunk.toString("utf8")));
@@ -27,7 +40,7 @@ export class EmmeEngineClient extends EventEmitter {
       processId: process.pid,
       rootUri,
       capabilities: { workspace: {}, textDocument: { synchronization: { dynamicRegistration: false } } },
-      clientInfo: { name: "makoto-ts-lsp", version: "0.1.0" }
+      clientInfo: { name: "makoto-ts-lsp", version: "0.2.0" },
     });
     this.notify("initialized", {});
   }
@@ -39,17 +52,36 @@ export class EmmeEngineClient extends EventEmitter {
   request(method: string, params?: RpcValue): Promise<RpcValue> {
     const id = ++this.requestId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.write({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`Emme engine request '${method}' timed out after ${this.timeoutMs}ms`));
+        }
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.write({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
   stop(): void {
     if (!this.process) return;
-    this.notify("shutdown");
-    this.notify("exit");
-    this.process.kill();
+    const proc = this.process;
     this.process = undefined;
+    try {
+      if (proc.stdin.writable) {
+        proc.stdin.write(encodeMessage({ jsonrpc: "2.0", id: ++this.requestId, method: "shutdown" }));
+        proc.stdin.write(encodeMessage({ jsonrpc: "2.0", method: "exit" }));
+      }
+    } catch {
+      // Ignore write failures during teardown.
+    }
+    this.failPending(new Error("Emme engine client stopped"));
+    proc.kill();
   }
 
   private write(message: RpcValue): void {
@@ -58,22 +90,36 @@ export class EmmeEngineClient extends EventEmitter {
   }
 
   private consume(chunk: Buffer): void {
-    for (const message of this.parser.push(new Uint8Array(chunk))) {
+    let messages: RpcValue[];
+    try {
+      messages = this.parser.push(new Uint8Array(chunk));
+    } catch (error) {
+      this.emit("protocolError", error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    for (const message of messages) {
       const response = message as Record<string, unknown>;
       if (typeof response.id === "number" && ("result" in response || "error" in response)) {
         const pending = this.pending.get(response.id);
         if (!pending) continue;
+        clearTimeout(pending.timer);
         this.pending.delete(response.id);
         if (response.error) pending.reject(new Error(JSON.stringify(response.error)));
         else pending.resolve((response.result ?? null) as RpcValue);
       } else if (typeof response.method === "string") {
-        this.emit("notification", { method: response.method, params: response.params as RpcValue | undefined } satisfies EngineNotification);
+        this.emit("notification", {
+          method: response.method,
+          params: response.params as RpcValue | undefined,
+        } satisfies EngineNotification);
       }
     }
   }
 
   private failPending(error: Error): void {
-    for (const pending of this.pending.values()) pending.reject(error);
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     this.pending.clear();
   }
 }

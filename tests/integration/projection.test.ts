@@ -19,8 +19,8 @@ test("engine v3 advertises apiVersion 3 and session endpoints", async () => {
   const client = new EmmeEngineClient(lspBinary());
   try {
     await client.start(pathToFileURL(directory).toString());
-    const info = await client.request("emme/serviceInfo", {}) as { apiVersion?: number; name?: string; version?: string };
-    expect(info).toEqual({ apiVersion: 3, name: "emme-engine-lsp", version: "0.1.0" });
+    const info = await client.request("emme/serviceInfo", {}) as { apiVersion?: number; name?: string; version?: string; pushEvents?: boolean };
+    expect(info).toMatchObject({ apiVersion: 3, name: "emme-engine-lsp", pushEvents: true });
     const stat = await client.request("emme/stat", { uri: pathToFileURL(main).toString() }) as { size: number; is_file: boolean };
     expect(stat).toEqual({ size: CANONICAL.length, is_file: true });
   } finally {

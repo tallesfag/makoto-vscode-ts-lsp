@@ -45,3 +45,9 @@ Historical UI samples are manual-only and not part of the default test stage, so
 TypeScript product unit tests live in tests/unit/**/*.test.ts or *.spec.ts. Product integration tests live separately in tests/integration with the same extensions. Both run with Bun's saved test runner. package.json must expose typecheck and build scripts; commit the product lockfile and install dependencies explicitly (CI uses bun install --frozen-lockfile).
 
 Use controlled Rust-service fixtures/adapters for protocol integration; test source mappings, stale revisions, malformed messages and disconnects. UI/protocol tests do not substitute for sandbox or Rust-engine validation. No independent Emme parser is introduced to make bridge tests pass.
+
+## Current suites (2026-11-26)
+
+- **Unit (`tests/unit/*.test.ts`)**: `protocol.test.ts` (UTF-8 framing, coalesced frames, oversize/missing header fail-closed), `document-sync.test.ts`, `metadata.test.ts`, `projection-client.test.ts`, `expansion-state.test.ts` (multi-block dynamic line tracking, `Ctrl+W`/`Ctrl+S`/`Esc`, layered Red/Blue/Yellow borders, external push), `explorer-model.test.ts` (`main` without `.mw`, hidden configs, `emme-ns:` virtual tabs, anchor resolution).
+- **Integration (`tests/integration/*.test.ts`)**: `engine-client.test.ts`, `projection.test.ts`, `reactive-session.test.ts`, `expansion.test.ts`, `namespace-crud.test.ts`, `ai-push-propagation.test.ts` (real `emme-engine-headless` + `emme-api` AI mutation -> live `emme/nodeChanged` & `emme/verificationResult` push to `EmmeEngineClient` + `emme/updateNamespaceBuffer` live function mapping).
+- Note: `bash scripts/ci.sh check` requires `tsc` (`node_modules` installed explicitly via `bun install`); `tooling`, `unit`, `integration`, and `build` run cleanly with Bun alone.

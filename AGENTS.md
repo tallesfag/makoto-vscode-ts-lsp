@@ -1,7 +1,7 @@
 # VS Code bridge instructions
 
 - Speak Portuguese with the owner; repository prose, comments and diagnostics are English.
-- Follow /home/tallesfag/.codex/RTK.md. Use shared emme-developer and makoto-plan through .agents/skills.
+- Follow docs/TESTING.md and local project skills in .agents/skills.
 - TypeScript is permitted only for this VS Code bridge. Use Bun, never npm/npx.
 - Do not implement a Emme parser, type checker, compiler or runtime here. Standard LSP and the separately authorized engine API are distinct boundaries.
 - Keep filesystem projections, source maps, document revisions and engine authorization coherent. The UI is not trusted to validate or activate candidates.

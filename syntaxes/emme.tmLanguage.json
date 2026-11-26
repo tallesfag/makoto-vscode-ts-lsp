@@ -24,12 +24,13 @@
       "patterns": [
         {
           "name": "meta.function.emme",
-          "begin": "\\[\\s*(fn_id|owner|linked|fn_conf|test|secure|sandbox|no-panic)\\b",
+          "begin": "\\[\\s*(fn_id|owner|linked|fn_conf|struct_conf|enum_conf|trait_conf|attr_conf|impl_conf|contract|label|test|test-warning|sensitive|secure|sandbox|no-panic)\\b",
           "end": "\\]",
           "patterns": [
-            { "name": "entity.name.tag.emme", "match": "\\b(fn_id|owner|linked|fn_conf|test|secure|sandbox|no-panic)\\b" },
-            { "name": "constant.other.emme.identity", "match": "\\b(?:fn|attr|ns|closure|linker|file)[0-9a-f]{16}\\b" },
-            { "name": "string.quoted.double.emme", "match": "\\\"[^\\\"]*\\\"" }
+            { "name": "entity.name.tag.emme", "match": "\\b(fn_id|owner|linked|fn_conf|struct_conf|enum_conf|trait_conf|attr_conf|impl_conf|contract|label|test|test-warning|sensitive|secure|sandbox|no-panic)\\b" },
+            { "name": "constant.other.emme.identity", "match": "\\b(?:ns[0-9a-f]{16}|(?:fn|struct|enum|trait|attr|closure|linker|file)[0-9a-f]{8}|SECURE_POINTER_[0-9]+)\\b" },
+            { "name": "string.quoted.double.emme", "match": "\\\"[^\\\"]*\\\"" },
+            { "name": "string.quoted.single.emme", "match": "'[^']*'" }
           ]
         }
       ]
@@ -42,14 +43,14 @@
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.integer.emme", "match": "\\b(?:0|[1-9][0-9_]*)\\b" },
-        { "name": "constant.numeric.float.emme", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" }
+        { "name": "constant.numeric.float.emme", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:f32|f64)?\\b" },
+        { "name": "constant.numeric.integer.emme", "match": "\\b(?:0|[1-9][0-9_]*)(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64)?\\b" }
       ]
     },
     "keywords": {
       "patterns": [{
         "name": "keyword.control.emme",
-        "match": "\\b(?:MAIN|CONF|POOL|EVENT|LISTEN|LABELS|fn|utest|contract|ensure|require|let|mut|copy|move|async|await|loop|match|if|else|where|return|pub|impl|trait|struct|enum|type|as|in|out|secure|editable|sandbox|no-panic|true|false|none)\\b"
+        "match": "(?:\\b(?:MAIN|CONF|POOL|EVENT|LISTEN|LABELS|fn|utest|contract|ensure|require|expect|let|mut|copy|move|async|await|loop|match|if|else|where|return|pub|impl|trait|struct|enum|type|as|in|out|secure|sensitive|editable|sandbox|no-panic|true|false|none|seja|mutável|estrutura|enumeração|traço|enquanto|retornar)\\b|função)"
       }]
     },
     "types": {
@@ -59,11 +60,14 @@
       }]
     },
     "identities": {
-      "patterns": [{ "name": "constant.other.emme.identity", "match": "\\b(?:fn|attr|ns|closure|linker|file)[0-9a-f]{16}\\b" }]
+      "patterns": [{
+        "name": "constant.other.emme.identity",
+        "match": "\\b(?:ns[0-9a-f]{16}|(?:fn|struct|enum|trait|attr|closure|linker|file)[0-9a-f]{8}|SECURE_POINTER_[0-9]+)\\b"
+      }]
     },
     "functions": {
       "patterns": [
-        { "name": "entity.name.function.emme", "match": "(?<=\\bfn\\s+)[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "entity.name.function.emme", "match": "(?<=\\b(?:fn|função)\\s+)[A-Za-z_][A-Za-z0-9_]*" },
         { "name": "entity.name.function.call.emme", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }
       ]
     },
