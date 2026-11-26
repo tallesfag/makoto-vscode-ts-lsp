@@ -62,19 +62,24 @@
       "title": "Emme: Refresh Namespaces"
     }, {
       "command": "emme.createNamespace",
-      "title": "Emme: New Namespace"
+      "title": "Emme: New Namespace",
+      "icon": "$(new-folder)"
     }, {
       "command": "emme.createFunction",
-      "title": "Emme: New Function"
+      "title": "Emme: New Function",
+      "icon": "$(symbol-function)"
     }, {
       "command": "emme.createStruct",
-      "title": "Emme: New Struct"
+      "title": "Emme: New Struct",
+      "icon": "$(symbol-struct)"
     }, {
       "command": "emme.createEnum",
-      "title": "Emme: New Enum"
+      "title": "Emme: New Enum",
+      "icon": "$(symbol-enum)"
     }, {
       "command": "emme.createTrait",
-      "title": "Emme: New Trait"
+      "title": "Emme: New Trait",
+      "icon": "$(symbol-interface)"
     }],
     "menus": {
       "view/title": [{

@@ -18,9 +18,12 @@ export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
   getTreeItem(node: NsNode): vscode.TreeItem {
     const item = new vscode.TreeItem(
       node.label,
-      node.kind === "namespace" ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+      node.kind === "namespace" || node.kind === "main" ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
     );
-    if (node.kind === "main") {
+    if (node.kind === "error") {
+      item.iconPath = new vscode.ThemeIcon("warning");
+      item.contextValue = "emmeError";
+    } else if (node.kind === "main") {
       item.iconPath = new vscode.ThemeIcon("home");
       item.contextValue = "emmeMain";
       item.command = { command: "emme.openProjection", title: "Open" };
@@ -45,7 +48,7 @@ export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
     try {
       const engine = await this.getEngine();
       this.tree = await engine.request("emme/namespaces", { uri }) as NsNode[];
-    } catch { this.tree = []; }
+    } catch { this.tree = [{ label: "Emme engine offline — run Emme: Restart Language Server", kind: "error" }]; }
     return this.tree;
   }
 }

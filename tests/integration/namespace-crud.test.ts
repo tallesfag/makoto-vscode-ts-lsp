@@ -18,6 +18,8 @@ test("namespace CRUD: create ns + entities, tree labels, entity projection, dirt
   const client = new EmmeEngineClient(lspBinary());
   try {
     await client.start(pathToFileURL(directory).toString());
+    const tpl = await client.request("emme/readProjection", { uri: pathToFileURL(join(directory, "engine.template.mw")).toString() }) as { text: string };
+    expect(tpl.text).toBe(TEMPLATE);
     const ns = await client.request("emme/createNamespace", { uri, label: "dados" }) as { ns_id: string; label: string; path: string };
     expect(ns.label).toBe("dados");
     expect(ns.ns_id.startsWith("ns")).toBe(true);

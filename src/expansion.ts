@@ -14,26 +14,36 @@ export interface ExpansionState {
 let active: ExpansionState | undefined;
 let removing = false;
 let applying = false;
-
-export function isApplyingProjection(): boolean { return applying; }
 let decorationType: vscode.TextEditorDecorationType | undefined;
 let codeLensEmitter = new vscode.EventEmitter<void>();
 
 export const onDidChangeCodeLenses = codeLensEmitter.event;
 
-export function getActive(): ExpansionState | undefined { return active; }
+export function isApplyingProjection(): boolean {
+  return applying;
+}
+
+export function getActive(): ExpansionState | undefined {
+  return active;
+}
 
 export function getCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
-  if (!active || document.uri.toString() !== active.uri) return [];
+  if (!active || document.uri.toString() !== active.uri) 
+    return [];
+
   const range = new vscode.Range(active.startLine, 0, active.startLine, 0);
   const lenses: vscode.CodeLens[] = [];
+  
   if (!active.readMode) {
     lenses.push(new vscode.CodeLens(range, { title: "$(save) Save", command: "emme.expansion.save" }));
   }
+
   lenses.push(new vscode.CodeLens(range, { title: "$(close) Cancel", command: "emme.expansion.cancel" }));
+  
   if (active.readMode) {
     lenses.push(new vscode.CodeLens(range, { title: "$(edit) Edit", command: "emme.expansion.edit" }));
   }
+  
   return lenses;
 }
 
