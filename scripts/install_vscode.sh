@@ -74,6 +74,11 @@ case "$channel" in
       mkdir -p "$dest_dir"
       cp "$engine" "$dest_dir/emme-engine-lsp"
       chmod 700 "$dest_dir/emme-engine-lsp"
+      sibling_headless="$(dirname "$engine")/emme-engine-headless"
+      if [ -x "$sibling_headless" ]; then
+        cp "$sibling_headless" "$dest_dir/emme-engine-headless"
+        chmod 700 "$dest_dir/emme-engine-headless"
+      fi
       echo "engine copied into the sandbox. Apply to settings:"
       printf '{ "emme.enginePath": "%s" }\n' "$dest_dir/emme-engine-lsp"
       echo "if projects live outside ~/.var, a sandbox permission change is needed; review it yourself before running:"

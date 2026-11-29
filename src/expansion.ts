@@ -10,6 +10,7 @@ import {
 import {
   ExpandedBlock,
   ExpansionStore,
+  stripExpandedLinesFromText,
   stripExpansionIndent,
   VerificationMeta,
 } from "./expansion-state.js";
@@ -52,6 +53,10 @@ export function hasActiveExpansion(uri?: string): boolean {
 
 export function getBlocksForUri(uri: string): ExpandedBlock[] {
   return store.getBlocks(uri);
+}
+
+export function stripExpandedBlocksForUri(uri: string, rawText: string): string {
+  return stripExpandedLinesFromText(rawText, store.getBlocks(uri));
 }
 
 function syncContextAndVisuals(uri?: string): void {
@@ -157,10 +162,13 @@ async function openExpansionAtCursor(
   editor: vscode.TextEditor,
 ): Promise<void> {
   const position = editor.selection.active;
-  const wordRange = editor.document.getWordRangeAtPosition(position);
+  const qualRange = editor.document.getWordRangeAtPosition(position, /[A-Za-z0-9_:]+/);
+  const wordRange = qualRange ?? editor.document.getWordRangeAtPosition(position);
   if (!wordRange) return;
 
-  const label = editor.document.getText(wordRange);
+  const rawToken = editor.document.getText(wordRange);
+  const label = (rawToken.split("::").pop() ?? rawToken).trim();
+  if (!label) return;
   const physicalUri = resolvePhysicalUri(editor.document.uri);
   let result: {
     text?: string;
@@ -181,7 +189,8 @@ async function openExpansionAtCursor(
   }
   if (!result.text) return;
 
-  const lines = result.text.split("\n");
+  const cleanText = result.text.replace(/\r?\n$/, "");
+  const lines = cleanText.split("\n");
   const insertLine = position.line + 1;
   const indented = lines.map((line) => BOX_INDENT + line).join("\n") + "\n";
   const edit = new vscode.WorkspaceEdit();
@@ -295,8 +304,72 @@ export async function saveExpansion(
   if (onSaved) await onSaved(reply);
 }
 
+/** Saves all active expanded blocks in `uri` (used when Ctrl+S triggers FileSystemProvider.writeFile). */
+export async function saveAllExpansionsInUri(
+  engine: EmmeEngineClient,
+  uri: vscode.Uri,
+  onSaved?: (reply: { node_id?: string; label?: string; text?: string; verification?: VerificationMeta }) => Promise<void>,
+): Promise<void> {
+  const key = uri.toString();
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+  if (!doc) return;
+  const blocks = [...store.getBlocks(key)];
+  for (const block of blocks) {
+    const rawLines: string[] = [];
+    for (let i = block.startLine; i <= block.endLine && i < doc.lineCount; i++) {
+      rawLines.push(doc.lineAt(i).text);
+    }
+    const text = stripExpansionIndent(rawLines, BOX_INDENT);
+    const physicalUri = resolvePhysicalUri(uri);
+    try {
+      const reply = await engine.request("emme/saveExpansion", {
+        uri: physicalUri,
+        node_id: block.nodeId,
+        label: block.label,
+        text,
+        rev: block.rev,
+      }) as {
+        saved: boolean;
+        persisted_mode?: string;
+        error?: string;
+        text?: string;
+        node_id?: string;
+        label?: string;
+        revision?: number;
+        verification?: VerificationMeta;
+      };
+      if (reply.persisted_mode === "shadow_draft" || !reply.saved) {
+        const msg = reply.error ?? "Salvo em rascunho seguro (corrija o erro para ativar no grafo)";
+        store.markSaveError(key, block.id, msg);
+        showRedStatus(`Salvo em rascunho seguro: ${msg}`);
+        continue;
+      }
+      const updated = store.markSaved(key, block.id, {
+        label: reply.label ?? block.label,
+        nodeId: reply.node_id ?? block.nodeId,
+        rev: reply.revision ?? block.rev + 1,
+        verification: reply.verification,
+      });
+      if (updated?.borders.red) {
+        showRedStatus(updated.errorMessage ?? "utest or contract verification failed");
+      } else {
+        clearRedStatus();
+      }
+      if (onSaved) await onSaved(reply);
+    } catch (err) {
+      const msg = String(err);
+      store.markSaveError(key, block.id, msg);
+      showRedStatus(msg);
+    }
+  }
+  syncContextAndVisuals(key);
+}
+
 /** Esc inside an expanded block: discards unsaved changes and collapses the block cleanly. */
-export async function discardExpansion(blockId?: string): Promise<void> {
+export async function discardExpansion(
+  blockId?: string,
+  onDiscarded?: (doc: vscode.TextDocument) => void,
+): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return;
   const uri = editor.document.uri.toString();
@@ -311,6 +384,7 @@ export async function discardExpansion(blockId?: string): Promise<void> {
   }
   clearRedStatus();
   syncContextAndVisuals(uri);
+  if (onDiscarded) onDiscarded(editor.document);
 }
 
 /** Handles push notifications from the always-on daemon (`emme/nodeChanged` / `emme/verificationResult`). */
@@ -334,7 +408,7 @@ export function handleExternalExpansionPush(event: {
       if (block.dirty) continue;
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === block.uri);
       if (!doc) continue;
-      const newLines = event.hmw.split("\n");
+      const newLines = event.hmw.replace(/\r?\n$/, "").split("\n");
       const indented = newLines.map((line) => BOX_INDENT + line).join("\n");
       const start = Math.min(block.startLine, Math.max(0, doc.lineCount - 1));
       const end = Math.min(block.endLine, Math.max(start, doc.lineCount - 1));
@@ -363,6 +437,7 @@ export function registerExpansion(
   context: vscode.ExtensionContext,
   getEngine: () => Promise<EmmeEngineClient>,
   onSaved?: (reply: { node_id?: string; label?: string; text?: string; verification?: VerificationMeta }) => Promise<void>,
+  onDiscarded?: (doc: vscode.TextDocument) => void,
 ): void {
   decorations = new EmmeDecorations();
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -375,8 +450,12 @@ export function registerExpansion(
     vscode.commands.registerCommand("emme.expansion.save", async (blockId?: string) =>
       saveExpansion(await getEngine(), blockId, onSaved),
     ),
-    vscode.commands.registerCommand("emme.expansion.discard", async (blockId?: string) => discardExpansion(blockId)),
-    vscode.commands.registerCommand("emme.expansion.cancel", async (blockId?: string) => discardExpansion(blockId)),
+    vscode.commands.registerCommand("emme.expansion.discard", async (blockId?: string) =>
+      discardExpansion(blockId, onDiscarded),
+    ),
+    vscode.commands.registerCommand("emme.expansion.cancel", async (blockId?: string) =>
+      discardExpansion(blockId, onDiscarded),
+    ),
     vscode.workspace.onDidChangeTextDocument((event) => {
       const uri = event.document.uri.toString();
       if (isApplyingUri(uri) || !store.hasActiveInUri(uri) || event.contentChanges.length === 0) return;

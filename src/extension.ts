@@ -4,13 +4,15 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { EmmeEngineClient } from "./engine-client.js";
 import { readProjection, writeProjection } from "./projection-client.js";
-import { DocumentRequests, canApplyProjection, projectionEdit } from "./document-sync.js";
+import { DocumentRequests, canApplyProjection, projectionEdit, shouldHotReloadDocument } from "./document-sync.js";
 import {
   handleExternalExpansionPush,
   hasActiveExpansion,
   isApplyingUri,
   registerExpansion,
   runWithApplyingGuard,
+  saveAllExpansionsInUri,
+  stripExpandedBlocksForUri,
 } from "./expansion.js";
 import { EmmeExplorer, registerExplorer } from "./explorer.js";
 import {
@@ -83,6 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const pendingSync = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingNsSync = new Map<string, ReturnType<typeof setTimeout>>();
   let explorer: EmmeExplorer | undefined;
+  let fireVirtualFileChanged: ((uri: vscode.Uri, isNamespace: boolean) => void) | undefined;
 
   const receiveDiagnostics = (params: {
     uri: string;
@@ -110,20 +113,22 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   };
 
-  const applyProjection = async (change: ProjectionPatch): Promise<void> => {
-    const uri = projected(vscode.Uri.parse(change.uri));
-    const key = uri.toString();
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === key);
-    if (!document) return;
+  const applyDocumentText = async (
+    document: vscode.TextDocument,
+    nextText: string,
+    expectedVersion: number,
+    force: boolean,
+  ): Promise<void> => {
+    const key = document.uri.toString();
     if (hasActiveExpansion(key)) return;
-    if (!change.force && !canApplyProjection(change.expectedVersion, document.version, document.isDirty)) {
+    if (!force && !canApplyProjection(expectedVersion, document.version, document.isDirty)) {
       return;
     }
-    const edit = projectionEdit(document.getText(), change.text);
+    const edit = projectionEdit(document.getText(), nextText);
     if (!edit) return;
     const workspaceEdit = new vscode.WorkspaceEdit();
     workspaceEdit.replace(
-      uri,
+      document.uri,
       new vscode.Range(document.positionAt(edit.start), document.positionAt(edit.end)),
       edit.text,
     );
@@ -131,6 +136,14 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.workspace.applyEdit(workspaceEdit);
       synchronizedVersions.set(key, document.version);
     });
+  };
+
+  const applyProjection = async (change: ProjectionPatch): Promise<void> => {
+    const uri = projected(vscode.Uri.parse(change.uri));
+    const key = uri.toString();
+    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === key);
+    if (!document) return;
+    await applyDocumentText(document, change.text, change.expectedVersion, Boolean(change.force));
   };
 
   const refreshOpenTabsFromDaemon = async (
@@ -156,18 +169,25 @@ export function activate(context: vscode.ExtensionContext): void {
     const service = client;
     if (!service) return;
     for (const doc of vscode.workspace.textDocuments) {
-      if (!isProjectedScheme(doc.uri.scheme) || doc.isDirty || hasActiveExpansion(doc.uri.toString())) {
+      const key = doc.uri.toString();
+      if (!shouldHotReloadDocument(doc.uri.scheme, doc.isDirty, hasActiveExpansion(key))) {
         continue;
       }
       try {
-        const bytes = await readProjection(service, physical(doc.uri).toString());
-        const freshText = new TextDecoder("utf-8").decode(bytes);
-        await applyProjection({
-          uri: physical(doc.uri).toString(),
-          text: freshText,
-          expectedVersion: doc.version,
-          force: true,
-        });
+        if (doc.uri.scheme === NAMESPACE_TAB_SCHEME) {
+          const { root, ns } = parseNamespaceTabQuery(doc.uri.query);
+          if (!root || !ns) continue;
+          const reply = await service.request("emme/readNamespaceBuffer", { uri: root, ns }) as {
+            text?: string;
+          };
+          await applyDocumentText(doc, reply.text ?? "", doc.version, true);
+          fireVirtualFileChanged?.(doc.uri, true);
+        } else if (isProjectedScheme(doc.uri.scheme)) {
+          const bytes = await readProjection(service, physical(doc.uri).toString());
+          const freshText = new TextDecoder("utf-8").decode(bytes);
+          await applyDocumentText(doc, freshText, doc.version, true);
+          fireVirtualFileChanged?.(doc.uri, false);
+        }
       } catch {
         // Ignore transient read errors during external refresh.
       }
@@ -198,6 +218,7 @@ export function activate(context: vscode.ExtensionContext): void {
               console.error("Emme projection update failed", error),
             );
           } else if (message.method === "emme/nodeChanged") {
+            explorer?.refresh();
             void refreshOpenTabsFromDaemon(
               (message.params ?? {}) as Parameters<typeof refreshOpenTabsFromDaemon>[0],
             );
@@ -206,8 +227,12 @@ export function activate(context: vscode.ExtensionContext): void {
               (message.params ?? {}) as Parameters<typeof handleExternalExpansionPush>[0],
             );
             explorer?.refresh();
-          } else if (message.method === "emme/treeChanged") {
+          } else if (
+            message.method === "emme/treeChanged" ||
+            message.method === "emme/projectReloaded"
+          ) {
             explorer?.refresh();
+            void refreshOpenTabsFromDaemon({});
           } else if (message.method === "textDocument/publishDiagnostics") {
             receiveDiagnostics(message.params as Parameters<typeof receiveDiagnostics>[0]);
           }
@@ -295,16 +320,31 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
       const key = uri.toString();
-      if (hasActiveExpansion(key)) {
-        throw vscode.FileSystemError.NoPermissions(
-          "Save (Ctrl+S) or close (Ctrl+W / Esc) active inline expansion blocks before saving the document",
-        );
-      }
       clearTimeout(pendingSync.get(key));
       pendingSync.delete(key);
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
       await requests.run(key, async () => {
         const service = await engine(uri);
+        if (hasActiveExpansion(key)) {
+          await saveAllExpansionsInUri(service, uri, async (reply) => {
+            await refreshOpenTabsFromDaemon(reply);
+            explorer?.refresh();
+          });
+          const stripped = stripExpandedBlocksForUri(
+            key,
+            new TextDecoder("utf-8").decode(content),
+          );
+          const strippedBytes = new TextEncoder().encode(stripped);
+          const reply = await writeProjection(
+            service,
+            physical(uri).toString(),
+            strippedBytes,
+            doc?.version,
+          );
+          if (doc) synchronizedVersions.set(key, doc.version);
+          updateDraftBadge(uri, reply?.persisted_mode, reply?.diagnostics);
+          return;
+        }
         const reply = await writeProjection(service, physical(uri).toString(), content, doc?.version);
         if (doc) synchronizedVersions.set(key, doc.version);
         updateDraftBadge(uri, reply?.persisted_mode, reply?.diagnostics);
@@ -321,6 +361,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     rename(): never {
       throw vscode.FileSystemError.NoPermissions("Rename Emme nodes through the Emme Engine");
+    }
+    fireFileChanged(uri: vscode.Uri): void {
+      this.events.fire([{ type: vscode.FileChangeType.Changed, uri }]);
     }
     dispose(): void {
       this.events.dispose();
@@ -375,6 +418,9 @@ export function activate(context: vscode.ExtensionContext): void {
     rename(): never {
       throw vscode.FileSystemError.NoPermissions("Rename Emme nodes through the Emme Engine");
     }
+    fireFileChanged(uri: vscode.Uri): void {
+      this.events.fire([{ type: vscode.FileChangeType.Changed, uri }]);
+    }
     dispose(): void {
       this.events.dispose();
     }
@@ -382,6 +428,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const provider = new ProjectionFileSystem();
   const nsProvider = new NamespaceFileSystem();
+  fireVirtualFileChanged = (uri: vscode.Uri, isNamespace: boolean): void => {
+    if (isNamespace) nsProvider.fireFileChanged(uri);
+    else provider.fireFileChanged(uri);
+  };
 
   const synchronize = async (document: vscode.TextDocument): Promise<void> => {
     const key = document.uri.toString();
@@ -754,10 +804,15 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   const getEngine = () => engine(vscode.window.activeTextEditor?.document.uri);
-  registerExpansion(context, getEngine, async (reply) => {
-    await refreshOpenTabsFromDaemon(reply);
-    explorer?.refresh();
-  });
+  registerExpansion(
+    context,
+    getEngine,
+    async (reply) => {
+      await refreshOpenTabsFromDaemon(reply);
+      explorer?.refresh();
+    },
+    (doc) => validate(doc),
+  );
   explorer = registerExplorer(context, getEngine, resolveProjectAnchorUri);
 
   for (const editor of vscode.window.visibleTextEditors) {

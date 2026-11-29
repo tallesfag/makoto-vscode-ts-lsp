@@ -14,6 +14,16 @@ export function canApplyProjection(expected: number, actual: number, dirty: bool
   return expected === actual || (expected === 0 && actual === 1 && !dirty);
 }
 
+/** Clean open Emme tabs (file, node, or namespace) without active inline expansion can hot-reload live. */
+export function shouldHotReloadDocument(
+  scheme: string,
+  isDirty: boolean,
+  hasExpansion: boolean,
+): boolean {
+  if (isDirty || hasExpansion) return false;
+  return scheme === "emme" || scheme === "emme-node" || scheme === "emme-ns";
+}
+
 /** A minimal text replacement preserves the surrounding text and cursor. */
 export function projectionEdit(current: string, next: string): { start: number; end: number; text: string } | undefined {
   if (current === next) return undefined;

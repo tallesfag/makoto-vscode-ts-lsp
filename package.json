@@ -132,9 +132,9 @@
       }]
     },
     "keybindings": [{
-      "command": "emme.expandAtCursor",
+      "command": "emme.expandOrClose",
       "key": "ctrl+w",
-      "when": "editorTextFocus && editorLangId == emme && !emmeExpansionActive"
+      "when": "editorTextFocus && editorLangId == emme"
     }, {
       "command": "emme.expansion.save",
       "key": "ctrl+s",
@@ -142,7 +142,7 @@
     }, {
       "command": "emme.expansion.discard",
       "key": "escape",
-      "when": "editorTextFocus && editorLangId == emme && emmeExpansionActive"
+      "when": "editorTextFocus && editorLangId == emme && emmeExpansionActive && !suggestWidgetVisible"
     }],
     "viewsContainers": {
       "activitybar": [{

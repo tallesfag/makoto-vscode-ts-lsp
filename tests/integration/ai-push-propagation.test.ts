@@ -116,3 +116,84 @@ test("AI edit via emme-api pushes live emme/nodeChanged + emme/verificationResul
     await rm(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("LSP opened before any daemon auto-spawns shared headless daemon and hot-reloads AI namespace + patch edits", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "e-hr-"));
+  const main = join(dir, "main.mw");
+  const sock = join(dir, ".emme-engine", "api.sock");
+  await writeFile(main, SOURCE_WITH_CONTRACT);
+  await writeFile(join(dir, "engine.conf.mw"), ENGINE_CONF);
+
+  const client = new EmmeEngineClient(binPath("emme-engine-lsp", "EMME_ENGINE_LSP"));
+  const notifications: EngineNotification[] = [];
+  client.on("notification", (note: EngineNotification) => notifications.push(note));
+
+  try {
+    await client.start(pathToFileURL(dir).toString());
+    await waitForFile(sock, 5000);
+
+    const api = binPath("emme-api");
+    const nsCreate = spawnSync(api, ["--sock", sock, "ns", "create", "--label", "arena"], {
+      encoding: "utf8",
+    });
+    expect(nsCreate.status).toBe(0);
+
+    const fnCreate = spawnSync(
+      api,
+      [
+        "--sock", sock,
+        "node", "create",
+        "--ns", "arena",
+        "--source", "fn golpe = dano: i64 << i64:\n    dano * 2i64\n-",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(fnCreate.status).toBe(0);
+    const fnJson = JSON.parse(fnCreate.stdout.trim()) as { label?: string; id?: string; ns_id?: string };
+    expect(fnJson.label).toBe("golpe");
+    expect(fnJson.id).toBeUndefined();
+    expect(fnJson.ns_id).toBeUndefined();
+
+    const readFn = spawnSync(api, ["--sock", sock, "node", "read", "--label", "golpe"], {
+      encoding: "utf8",
+    });
+    expect(readFn.status).toBe(0);
+    const readJson = JSON.parse(readFn.stdout.trim()) as { rev: number; node_id?: string };
+    expect(readJson.node_id).toBeUndefined();
+
+    const patchFn = spawnSync(
+      api,
+      [
+        "--sock", sock,
+        "node", "patch",
+        "--label", "golpe",
+        "--base-rev", String(readJson.rev),
+        "--line-start", "1",
+        "--line-end", "1",
+        "--text", "    dano * 4i64",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(patchFn.status).toBe(0);
+
+    const deadline = Date.now() + 3000;
+    while (
+      Date.now() < deadline &&
+      (!notifications.some((n) => n.method === "emme/treeChanged") ||
+        !notifications.some((n) => n.method === "emme/nodeChanged"))
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(notifications.some((n) => n.method === "emme/treeChanged")).toBe(true);
+    expect(notifications.some((n) => n.method === "emme/nodeChanged")).toBe(true);
+
+    const uri = pathToFileURL(main).toString();
+    const buf = await client.request("emme/readNamespaceBuffer", { uri, ns: "arena" }) as {
+      text?: string;
+    };
+    expect(buf.text ?? "").toContain("dano * 4i64");
+  } finally {
+    client.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);

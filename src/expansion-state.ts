@@ -72,6 +72,19 @@ export function stripExpansionIndent(lines: string[], indent: string = "    "): 
     .join("\n");
 }
 
+/** Removes all line spans belonging to active inline expansion blocks so box contents never leak into the host file. */
+export function stripExpandedLinesFromText(
+  rawText: string,
+  blocks: ReadonlyArray<Pick<ExpandedBlock, "startLine" | "endLine">>,
+): string {
+  if (blocks.length === 0) return rawText;
+  const lines = rawText.split("\n");
+  const kept = lines.filter(
+    (_, idx) => !blocks.some((b) => idx >= b.startLine && idx <= b.endLine),
+  );
+  return kept.join("\n");
+}
+
 /** Multi-document, multi-block expansion registry with dynamic line-delta tracking. */
 export class ExpansionStore {
   private readonly byUri = new Map<string, ExpandedBlock[]>();

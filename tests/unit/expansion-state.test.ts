@@ -3,6 +3,7 @@ import {
   computeBorderFlags,
   ExpansionStore,
   partitionBlockLines,
+  stripExpandedLinesFromText,
   stripExpansionIndent,
   UNSAVED_BLOCK_MESSAGE,
 } from "../../src/expansion-state.js";
@@ -136,5 +137,20 @@ describe("ExpansionStore and border priority", () => {
     expect(partitionBlockLines(4, 4)).toEqual({ single: 4, middle: [] });
     expect(partitionBlockLines(4, 5)).toEqual({ top: 4, middle: [], bottom: 5 });
     expect(partitionBlockLines(4, 7)).toEqual({ top: 4, middle: [5, 6], bottom: 7 });
+  });
+
+  test("stripExpandedLinesFromText guarantees expanded boxes never leak into host file", () => {
+    const raw = [
+      "MAIN << i64:",
+      "    calc::soma(10, 20)",
+      "    fn soma = a: i64, b: i64 << i64:",
+      "        a + b + 30",
+      "    -",
+      "    0",
+      "-",
+    ].join("\n");
+    const stripped = stripExpandedLinesFromText(raw, [{ startLine: 2, endLine: 4 }]);
+    expect(stripped).toBe(["MAIN << i64:", "    calc::soma(10, 20)", "    0", "-"].join("\n"));
+    expect(stripped).not.toContain("+ 30");
   });
 });
