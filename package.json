@@ -15,7 +15,10 @@
     "onFileSystem:emme-node",
     "onFileSystem:emme-ns",
     "onView:emmeNamespaces",
-    "onView:emmeSidebarNamespaces"
+    "onView:emmeSidebarNamespaces",
+    "onView:emmeSidebarFiles",
+    "workspaceContains:**/*.mw",
+    "onStartupFinished"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -161,7 +164,13 @@
       "emmeSidebar": [{
         "id": "emmeSidebarNamespaces",
         "name": "Emme",
-        "visibility": "visible"
+        "visibility": "visible",
+        "order": 1
+      }, {
+        "id": "emmeSidebarFiles",
+        "name": "Files",
+        "visibility": "visible",
+        "order": 2
       }]
     },
     "colors": [{

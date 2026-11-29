@@ -169,6 +169,18 @@ async function openExpansionAtCursor(
   const rawToken = editor.document.getText(wordRange);
   const label = (rawToken.split("::").pop() ?? rawToken).trim();
   if (!label) return;
+  const docUri = editor.document.uri.toString();
+  const focusExisting = (block: ExpandedBlock): void => {
+    const line = Math.min(block.startLine, Math.max(0, editor.document.lineCount - 1));
+    const targetPos = new vscode.Position(line, 0);
+    editor.selection = new vscode.Selection(targetPos, targetPos);
+    editor.revealRange(new vscode.Range(targetPos, targetPos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  };
+  const alreadyByLabel = store.findBlockByTarget(docUri, undefined, label);
+  if (alreadyByLabel) {
+    focusExisting(alreadyByLabel);
+    return;
+  }
   const physicalUri = resolvePhysicalUri(editor.document.uri);
   let result: {
     text?: string;
@@ -188,6 +200,11 @@ async function openExpansionAtCursor(
     return;
   }
   if (!result.text) return;
+  const alreadyById = store.findBlockByTarget(docUri, result.node_id, label);
+  if (alreadyById) {
+    focusExisting(alreadyById);
+    return;
+  }
 
   const cleanText = result.text.replace(/\r?\n$/, "");
   const lines = cleanText.split("\n");

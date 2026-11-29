@@ -153,4 +153,20 @@ describe("ExpansionStore and border priority", () => {
     expect(stripped).toBe(["MAIN << i64:", "    calc::soma(10, 20)", "    0", "-"].join("\n"));
     expect(stripped).not.toContain("+ 30");
   });
+
+  test("findBlockByTarget prevents duplicate expansion of the same function while allowing distinct functions", () => {
+    const store = new ExpansionStore();
+    const uri = "emme:///workspace/src/main.mw";
+    const soma = store.openBlock({
+      uri,
+      label: "soma",
+      nodeId: "fn00000001",
+      startLine: 2,
+      lineCount: 3,
+      rev: 1,
+    });
+    expect(store.findBlockByTarget(uri, "fn00000001", "soma")?.id).toBe(soma.id);
+    expect(store.findBlockByTarget(uri, undefined, "soma")?.id).toBe(soma.id);
+    expect(store.findBlockByTarget(uri, "fn00000002", "subtracao")).toBeUndefined();
+  });
 });

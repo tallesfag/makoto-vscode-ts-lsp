@@ -815,8 +815,42 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   explorer = registerExplorer(context, getEngine, resolveProjectAnchorUri);
 
-  for (const editor of vscode.window.visibleTextEditors) {
-    void openProjection(editor.document);
-    validate(editor.document);
+  const ensureEmmeDocumentReady = async (doc: vscode.TextDocument): Promise<void> => {
+    const isEmmeDoc =
+      isProjectedScheme(doc.uri.scheme) ||
+      doc.uri.scheme === NAMESPACE_TAB_SCHEME ||
+      doc.uri.path.endsWith(".mw");
+    if (!isEmmeDoc) return;
+    if (doc.languageId !== "emme") {
+      try {
+        await vscode.languages.setTextDocumentLanguage(doc, "emme");
+      } catch {
+        // Ignore if document closed concurrently.
+      }
+    }
+    void openProjection(doc);
+    validate(doc);
+  };
+
+  context.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (editor) void ensureEmmeDocumentReady(editor.document);
+    }),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      void ensureEmmeDocumentReady(doc);
+    }),
+  );
+
+  for (const doc of vscode.workspace.textDocuments) {
+    void ensureEmmeDocumentReady(doc);
   }
+  for (const editor of vscode.window.visibleTextEditors) {
+    void ensureEmmeDocumentReady(editor.document);
+  }
+  void resolveProjectAnchorUri().then((anchor) => {
+    if (anchor) {
+      void engine().catch(() => {});
+      void vscode.commands.executeCommand("workbench.view.extension.emmeSidebar");
+    }
+  });
 }

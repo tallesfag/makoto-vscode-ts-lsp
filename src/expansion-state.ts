@@ -144,6 +144,17 @@ export class ExpansionStore {
     return (this.byUri.get(uri)?.length ?? 0) > 0;
   }
 
+  /** Finds an already-open expansion block for the same nodeId or label in this document. */
+  findBlockByTarget(uri: string, nodeId?: string, label?: string): ExpandedBlock | undefined {
+    const blocks = this.byUri.get(uri);
+    if (!blocks) return undefined;
+    return blocks.find(
+      (b) =>
+        (Boolean(nodeId) && b.nodeId === nodeId) ||
+        (Boolean(label) && b.label === label),
+    );
+  }
+
   findBlockAtLine(uri: string, line: number): ExpandedBlock | undefined {
     const blocks = this.byUri.get(uri);
     if (!blocks) return undefined;

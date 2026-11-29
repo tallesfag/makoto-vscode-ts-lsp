@@ -106,12 +106,60 @@ export class EmmeExplorer implements vscode.TreeDataProvider<NsNode> {
   }
 }
 
+export class WorkspaceFilesProvider implements vscode.TreeDataProvider<vscode.Uri> {
+  private readonly _onDidChange = new vscode.EventEmitter<vscode.Uri | undefined>();
+  readonly onDidChangeTreeData = this._onDidChange.event;
+
+  refresh(): void {
+    this._onDidChange.fire(undefined);
+  }
+
+  async getTreeItem(uri: vscode.Uri): Promise<vscode.TreeItem> {
+    let isDir = false;
+    try {
+      const stat = await vscode.workspace.fs.stat(uri);
+      isDir = (stat.type & vscode.FileType.Directory) !== 0;
+    } catch {
+      isDir = false;
+    }
+    const item = new vscode.TreeItem(
+      uri,
+      isDir ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+    );
+    if (!isDir) {
+      item.command = uri.path.endsWith(".mw")
+        ? { command: "emme.openProjection", title: "Open Emme File", arguments: [uri] }
+        : { command: "vscode.open", title: "Open File", arguments: [uri] };
+    }
+    return item;
+  }
+
+  async getChildren(element?: vscode.Uri): Promise<vscode.Uri[]> {
+    const dir = element ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!dir) return [];
+    try {
+      const entries = await vscode.workspace.fs.readDirectory(dir);
+      return entries
+        .filter(([name]) => name !== ".git")
+        .sort(([a, at], [b, bt]) => {
+          const aDir = (at & vscode.FileType.Directory) !== 0 ? 0 : 1;
+          const bDir = (bt & vscode.FileType.Directory) !== 0 ? 0 : 1;
+          return aDir !== bDir ? aDir - bDir : a.localeCompare(b);
+        })
+        .map(([name]) => vscode.Uri.joinPath(dir, name));
+    } catch {
+      return [];
+    }
+  }
+}
+
 export function registerExplorer(
   context: vscode.ExtensionContext,
   getEngine: () => Promise<EmmeEngineClient>,
   getAnchorUri: () => Promise<string | undefined>,
 ): EmmeExplorer {
   const explorer = new EmmeExplorer(getEngine, getAnchorUri);
+  const filesProvider = new WorkspaceFilesProvider();
 
   const requireUri = async (): Promise<string | undefined> => {
     const uri = await getAnchorUri();
@@ -187,10 +235,20 @@ export function registerExplorer(
     }
   };
 
+  const watcher = vscode.workspace.createFileSystemWatcher("**/*");
+  watcher.onDidCreate(() => filesProvider.refresh());
+  watcher.onDidDelete(() => filesProvider.refresh());
+  watcher.onDidChange(() => filesProvider.refresh());
+
   context.subscriptions.push(
+    watcher,
     vscode.window.createTreeView("emmeNamespaces", { treeDataProvider: explorer }),
     vscode.window.createTreeView("emmeSidebarNamespaces", { treeDataProvider: explorer }),
-    vscode.commands.registerCommand("emme.explorer.refresh", () => explorer.refresh()),
+    vscode.window.createTreeView("emmeSidebarFiles", { treeDataProvider: filesProvider }),
+    vscode.commands.registerCommand("emme.explorer.refresh", () => {
+      explorer.refresh();
+      filesProvider.refresh();
+    }),
     vscode.commands.registerCommand("emme.openNamespaceTab", openNamespaceTab),
     vscode.commands.registerCommand("emme.createNamespace", createNamespace),
     vscode.commands.registerCommand("emme.createFunction", createEntity("fn")),
