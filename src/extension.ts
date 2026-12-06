@@ -2,9 +2,11 @@ import * as vscode from "vscode";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { EmmeEngineClient } from "./engine-client.js";
+import { EmmeEngineClient, resolveEngineCommand } from "./engine-client.js";
+import { createTicket, draftTicket, verifyTicket, approveTicket, rerunTicket, readTicket, formatTicketSummary } from "./ticket.js";
 import { readProjection, writeProjection } from "./projection-client.js";
-import { DocumentRequests, canApplyProjection, projectionEdit, shouldHotReloadDocument } from "./document-sync.js";
+import { DocumentRequests, applyGeneratedRange, canApplyProjection, projectionEdit, shouldHotReloadDocument, updateGeneratedRanges } from "./document-sync.js";
+import type { GeneratedRange } from "./document-sync.js";
 import {
   handleExternalExpansionPush,
   hasActiveExpansion,
@@ -18,13 +20,14 @@ import { EmmeExplorer, registerExplorer } from "./explorer.js";
 import {
   NAMESPACE_TAB_SCHEME,
   NODE_TAB_SCHEME,
+  PROJECTION_SCHEME as scheme,
+  isProjectedScheme,
   parseNamespaceTabQuery,
   parseNodeTabQuery,
   selectProjectAnchor,
 } from "./explorer-model.js";
 import type { VerificationMeta } from "./expansion-state.js";
 
-const scheme = "emme";
 let clientPromise: Promise<EmmeEngineClient> | undefined;
 let client: EmmeEngineClient | undefined;
 const requests = new DocumentRequests();
@@ -33,8 +36,11 @@ const synchronizedVersions = new Map<string, number>();
 type Position = { line: number; character: number };
 type Range = { start: Position; end: Position };
 type ProjectionPatch = { uri: string; text: string; expectedVersion: number; force?: boolean };
+type EngineDiagnostic = { range: Range; message: string; severity?: number; stage?: string };
+type EngineEdit = { range: Range; text: string; message: string };
+type ProjectionUpdate = { diagnostics?: EngineDiagnostic[]; projections?: Array<{ path: string; text: string; expected_version: number; diagnostics?: EngineDiagnostic[] }>; persisted_mode?: string; base?: string; edit?: EngineEdit };
+type KeystrokeAction = { text?: string; cursor?: Position; message?: string; confirmation?: boolean; restore?: { id: string; label: string; preview: string; text: string } };
 
-const isProjectedScheme = (s: string): boolean => s === scheme || s === NODE_TAB_SCHEME;
 const physical = (uri: vscode.Uri): vscode.Uri => {
   if (uri.scheme === NODE_TAB_SCHEME) {
     const p = parseNodeTabQuery(uri.query).path;
@@ -84,22 +90,34 @@ export function activate(context: vscode.ExtensionContext): void {
   const diagnostics = vscode.languages.createDiagnosticCollection("emme-engine");
   const pendingSync = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingNsSync = new Map<string, ReturnType<typeof setTimeout>>();
+  const namespaceBases = new Map<string, string>();
+  const namespaceRestores = new Map<string, string>();
+  const generatedRanges = new Map<string, GeneratedRange[]>();
+  const manualOverrides = new Set<string>();
+  const shadowDocuments = new Set<string>();
+  const generatedStyle = vscode.window.createTextEditorDecorationType({
+    backgroundColor: "rgba(181, 135, 240, 0.22)",
+    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+  });
   let explorer: EmmeExplorer | undefined;
   let fireVirtualFileChanged: ((uri: vscode.Uri, isNamespace: boolean) => void) | undefined;
 
   const receiveDiagnostics = (params: {
     uri: string;
     version?: number;
-    diagnostics: Array<{ range: Range; message: string; severity?: number }>;
+    diagnostics: EngineDiagnostic[];
   }): void => {
-    const uri = projected(vscode.Uri.parse(params.uri));
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
-    if (!document || (params.version !== undefined && params.version < document.version)) return;
+    if (typeof params?.uri !== "string" || !Array.isArray(params.diagnostics)) return;
+    const target = vscode.Uri.parse(params.uri);
+    const documents = vscode.workspace.textDocuments.filter((doc) =>
+      doc.uri.toString() === target.toString() ||
+      (target.scheme === "file" && isProjectedScheme(doc.uri.scheme) && physical(doc.uri).toString() === target.toString()));
+    for (const document of documents) {
+    if (params.version !== undefined && params.version !== document.version) continue;
     diagnostics.set(
-      uri,
-      params.diagnostics.map(
-        (item) =>
-          new vscode.Diagnostic(
+      document.uri,
+      params.diagnostics.map((item) => {
+          const diagnostic = new vscode.Diagnostic(
             new vscode.Range(
               item.range.start.line,
               item.range.start.character,
@@ -108,9 +126,12 @@ export function activate(context: vscode.ExtensionContext): void {
             ),
             item.message,
             toSeverity(item.severity),
-          ),
-      ),
+          );
+          diagnostic.source = item.stage ? `Emme (${item.stage})` : "Emme";
+          return diagnostic;
+      }),
     );
+    }
   };
 
   const applyDocumentText = async (
@@ -121,7 +142,7 @@ export function activate(context: vscode.ExtensionContext): void {
   ): Promise<void> => {
     const key = document.uri.toString();
     if (hasActiveExpansion(key)) return;
-    if (!force && !canApplyProjection(expectedVersion, document.version, document.isDirty)) {
+    if (force ? document.isDirty || expectedVersion !== document.version : !canApplyProjection(expectedVersion, document.version, document.isDirty)) {
       return;
     }
     const edit = projectionEdit(document.getText(), nextText);
@@ -133,17 +154,116 @@ export function activate(context: vscode.ExtensionContext): void {
       edit.text,
     );
     await runWithApplyingGuard(key, async () => {
-      await vscode.workspace.applyEdit(workspaceEdit);
-      synchronizedVersions.set(key, document.version);
+      if (await vscode.workspace.applyEdit(workspaceEdit)) {
+        synchronizedVersions.set(key, document.version);
+        if (!force) {
+          await client?.request("emme/ackProjection", {
+            uri: physical(document.uri).toString(),
+            previousVersion: expectedVersion,
+            version: document.version,
+            text: nextText,
+          }).catch((error) => console.error("Emme projection acknowledgement failed", error));
+        }
+      }
     });
   };
 
   const applyProjection = async (change: ProjectionPatch): Promise<void> => {
-    const uri = projected(vscode.Uri.parse(change.uri));
-    const key = uri.toString();
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === key);
-    if (!document) return;
-    await applyDocumentText(document, change.text, change.expectedVersion, Boolean(change.force));
+    const target = vscode.Uri.parse(change.uri);
+    for (const document of vscode.workspace.textDocuments) {
+      const isTarget = document.uri.toString() === target.toString() ||
+        (target.scheme === "file" && isProjectedScheme(document.uri.scheme) && physical(document.uri).toString() === target.toString());
+      if (!isTarget) continue;
+      const version = change.force ? document.version : change.expectedVersion;
+      await applyDocumentText(document, change.text, version, Boolean(change.force));
+    }
+  };
+  const applyDependentProjections = async (changes: ProjectionUpdate["projections"]): Promise<void> => {
+    for (const change of changes ?? []) {
+      const uri = pathToFileURL(change.path).toString();
+      const participating = vscode.workspace.textDocuments.filter((doc) => isProjectedScheme(doc.uri.scheme) && physical(doc.uri).toString() === uri && canApplyProjection(change.expected_version, doc.version, doc.isDirty));
+      await applyProjection({ uri, text: change.text, expectedVersion: change.expected_version });
+      if (change.diagnostics) for (const document of participating) {
+        if (document.getText() === change.text) receiveDiagnostics({ uri: document.uri.toString(), version: document.version, diagnostics: change.diagnostics });
+      }
+    }
+  };
+
+  const renderGeneratedRanges = (uri: vscode.Uri): void => {
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() === uri.toString()) {
+        editor.setDecorations(generatedStyle, (generatedRanges.get(uri.toString()) ?? []).map((range) => {
+          const hover = new vscode.MarkdownString(range.message);
+          hover.appendText(" Use Undo to revert the generated edit.");
+          return { range: new vscode.Range(editor.document.positionAt(range.start), editor.document.positionAt(range.end)), hoverMessage: hover };
+        }));
+      }
+    }
+  };
+
+  const applyEngineEdit = async (document: vscode.TextDocument, version: number, edit: EngineEdit, cursor?: Position): Promise<boolean> => {
+    if (document.isClosed || document.version !== version || hasActiveExpansion(document.uri.toString())) return false;
+    const key = document.uri.toString();
+    const range = new vscode.Range(edit.range.start.line, edit.range.start.character, edit.range.end.line, edit.range.end.character);
+    const start = document.offsetAt(range.start);
+    const replaceLength = document.offsetAt(range.end) - start;
+    const patch = new vscode.WorkspaceEdit();
+    patch.replace(document.uri, range, edit.text);
+    let applied = false;
+    await runWithApplyingGuard(key, async () => { applied = await vscode.workspace.applyEdit(patch); });
+    if (!applied) return false;
+    generatedRanges.set(key, applyGeneratedRange(generatedRanges.get(key) ?? [], start, replaceLength, edit.text, edit.message));
+    renderGeneratedRanges(document.uri);
+    if (cursor) {
+      const editor = vscode.window.activeTextEditor;
+      if (editor?.document === document) {
+        const position = new vscode.Position(cursor.line, cursor.character);
+        editor.selection = new vscode.Selection(position, position);
+      }
+    }
+    return true;
+  };
+
+  const handleEditorKeystroke = async (event: vscode.TextDocumentChangeEvent): Promise<void> => {
+    const { document } = event;
+    const key = document.uri.toString();
+    if (!isProjectedScheme(document.uri.scheme) && document.uri.scheme !== NAMESPACE_TAB_SCHEME) return;
+    if (event.reason || event.contentChanges.length !== 1 || isApplyingUri(key) || hasActiveExpansion(key)) return;
+    const change = event.contentChanges[0];
+    const trigger = change.text === "=" ? "equals" : /^\r?\n[\t ]*$/.test(change.text) ? "enter" : undefined;
+    if (!trigger || change.rangeLength !== 0) return;
+    const version = document.version;
+    const line = change.range.start.line;
+    const uri = physical(document.uri).toString();
+    const { ns } = parseNamespaceTabQuery(document.uri.query);
+    const editor = vscode.window.activeTextEditor;
+    const indent = editor?.options.insertSpaces === false ? "\t" : " ".repeat(Number(editor?.options.tabSize) || 4);
+    const service = await engine(document.uri);
+    const action = await service.request("emme/editorKeystroke", { uri, ns, text: document.getText(), line, trigger, indent }) as KeystrokeAction | null;
+    if (!action || document.version !== version || document.isClosed) return;
+    if (action.restore) {
+      const { id, label, preview, text } = action.restore;
+      const choice = await vscode.window.showQuickPick([
+        { label: `Restore ${label}`, detail: preview, restore: true },
+        { label: "Create new function", restore: false },
+      ]);
+      if (!choice?.restore) return;
+      const header = document.lineAt(line);
+      if (await applyEngineEdit(document, version, { range: header.range, text, message: `Restored ${label}` })) {
+        namespaceRestores.set(key, id);
+        validate(document);
+      }
+      return;
+    }
+    if (action.text === undefined) return;
+    if (action.confirmation && !await vscode.window.showInformationMessage(action.message ?? "Apply Emme edit", "Apply")) return;
+    const diff = projectionEdit(document.getText(), action.text);
+    if (!diff || document.version !== version) return;
+    if (await applyEngineEdit(document, version, {
+      range: { start: document.positionAt(diff.start), end: document.positionAt(diff.end) },
+      text: diff.text,
+      message: action.message ?? "Emme edit",
+    }, action.cursor)) validate(document);
   };
 
   const refreshOpenTabsFromDaemon = async (
@@ -171,21 +291,26 @@ export function activate(context: vscode.ExtensionContext): void {
     for (const doc of vscode.workspace.textDocuments) {
       const key = doc.uri.toString();
       if (!shouldHotReloadDocument(doc.uri.scheme, doc.isDirty, hasActiveExpansion(key))) {
+        if (doc.uri.scheme === NAMESPACE_TAB_SCHEME && doc.isDirty && !hasActiveExpansion(key)) validate(doc);
         continue;
       }
       try {
+        const version = doc.version;
         if (doc.uri.scheme === NAMESPACE_TAB_SCHEME) {
           const { root, ns } = parseNamespaceTabQuery(doc.uri.query);
           if (!root || !ns) continue;
           const reply = await service.request("emme/readNamespaceBuffer", { uri: root, ns }) as {
-            text?: string;
+            text?: string; base?: string; diagnostics?: EngineDiagnostic[];
           };
-          await applyDocumentText(doc, reply.text ?? "", doc.version, true);
+          if (doc.version !== version || doc.isDirty || doc.isClosed) continue;
+          if (reply.base) namespaceBases.set(key, reply.base);
+          await applyDocumentText(doc, reply.text ?? "", version, true);
           fireVirtualFileChanged?.(doc.uri, true);
+          if (reply.diagnostics) receiveDiagnostics({ uri: key, version: doc.version, diagnostics: reply.diagnostics });
         } else if (isProjectedScheme(doc.uri.scheme)) {
           const bytes = await readProjection(service, physical(doc.uri).toString());
           const freshText = new TextDecoder("utf-8").decode(bytes);
-          await applyDocumentText(doc, freshText, doc.version, true);
+          await applyDocumentText(doc, freshText, version, true);
           fireVirtualFileChanged?.(doc.uri, false);
         }
       } catch {
@@ -199,8 +324,7 @@ export function activate(context: vscode.ExtensionContext): void {
       clientPromise = (async () => {
         const config = vscode.workspace.getConfiguration("emme");
         const command = config.get<string>("enginePath", "emme-engine-lsp");
-        const resolvedCmd =
-          command === "emme-engine-lsp" ? process.env.EMME_ENGINE_LSP || command : command;
+        const resolvedCmd = resolveEngineCommand(command, process.env.EMME_ENGINE_LSP);
         client = new EmmeEngineClient(resolvedCmd, config.get<string[]>("engineArgs", []));
         const started = client;
         started.on("exit", () => {
@@ -233,7 +357,7 @@ export function activate(context: vscode.ExtensionContext): void {
           ) {
             explorer?.refresh();
             void refreshOpenTabsFromDaemon({});
-          } else if (message.method === "textDocument/publishDiagnostics") {
+          } else if (message.method === "textDocument/publishDiagnostics" || message.method === "emme/diagnosticsUpdated") {
             receiveDiagnostics(message.params as Parameters<typeof receiveDiagnostics>[0]);
           }
         });
@@ -287,11 +411,15 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }
     if (persistedMode === "shadow_draft") {
+      shadowDocuments.add(uri.toString());
       draftStatusBar.text = "$(warning) Emme: Salvo em rascunho seguro (corrija o erro para ativar no grafo)";
       draftStatusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
       draftStatusBar.show();
     } else if (persistedMode === "canonical") {
-      diagnostics.delete(uri);
+      shadowDocuments.delete(uri.toString());
+      generatedRanges.delete(uri.toString());
+      renderGeneratedRanges(uri);
+      if (!rawDiags?.length) diagnostics.delete(uri);
       draftStatusBar.hide();
     }
   };
@@ -385,8 +513,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!root || !ns) return new Uint8Array(0);
       const service = await engine(vscode.Uri.parse(root));
       const reply = await service.request("emme/readNamespaceBuffer", { uri: root, ns }) as {
-        text?: string;
+        text?: string; base?: string; persisted_mode?: string;
       };
+      if (reply.base && !vscode.workspace.textDocuments.some((doc) => doc.uri.toString() === uri.toString() && doc.isDirty)) {
+        namespaceBases.set(uri.toString(), reply.base);
+      }
+      if (reply.persisted_mode === "shadow_draft") shadowDocuments.add(uri.toString());
       return new TextEncoder().encode(reply.text ?? "");
     }
     async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
@@ -396,13 +528,15 @@ export function activate(context: vscode.ExtensionContext): void {
       clearTimeout(pendingNsSync.get(key));
       pendingNsSync.delete(key);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(content);
+      const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === key);
+      const version = document?.version;
       await requests.run(key, async () => {
         const service = await engine(vscode.Uri.parse(root));
-        const reply = await service.request("emme/updateNamespaceBuffer", { uri: root, ns, text }) as {
-          persisted_mode?: string;
-          diagnostics?: Array<{ range: Range; message: string; severity?: number }>;
-        };
-        updateDraftBadge(uri, reply?.persisted_mode, reply?.diagnostics);
+        const reply = await service.request("emme/updateNamespaceBuffer", { uri: root, ns, text, documentUri: key, version, base: namespaceBases.get(key), restore: namespaceRestores.get(key) }) as ProjectionUpdate;
+        if (reply.base) namespaceBases.set(key, reply.base);
+        if (reply.persisted_mode === "canonical") namespaceRestores.delete(key);
+        if (!document || document.version === version) updateDraftBadge(uri, reply.persisted_mode, reply.diagnostics);
+        await applyDependentProjections(reply.projections);
         explorer?.refresh();
       });
     }
@@ -434,6 +568,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const synchronize = async (document: vscode.TextDocument): Promise<void> => {
+    if (!isProjectedScheme(document.uri.scheme)) return;
     const key = document.uri.toString();
     if (isApplyingUri(key) || hasActiveExpansion(key)) return;
     clearTimeout(pendingSync.get(key));
@@ -448,35 +583,15 @@ export function activate(context: vscode.ExtensionContext): void {
         uri: physical(document.uri).toString(),
         text,
         version,
-      }) as {
-        diagnostics: Array<{ range: Range; message: string; severity?: number }>;
-        projections: Array<{ path: string; text: string; expected_version: number }>;
-      };
+        assist: document.isDirty && !manualOverrides.has(key),
+        resetGenerated: manualOverrides.has(key),
+      }) as ProjectionUpdate;
       synchronizedVersions.set(key, version);
-      for (const change of reply.projections) {
-        await applyProjection({
-          uri: pathToFileURL(change.path).toString(),
-          text: change.text,
-          expectedVersion: change.expected_version,
-        });
-      }
+      await applyDependentProjections(reply.projections);
       if (document.isClosed || document.version !== version) return;
-      diagnostics.set(
-        document.uri,
-        reply.diagnostics.map(
-          (item) =>
-            new vscode.Diagnostic(
-              new vscode.Range(
-                item.range.start.line,
-                item.range.start.character,
-                item.range.end.line,
-                item.range.end.character,
-              ),
-              item.message,
-              toSeverity(item.severity),
-            ),
-        ),
-      );
+      manualOverrides.delete(key);
+      receiveDiagnostics({ uri: key, version, diagnostics: reply.diagnostics ?? [] });
+      if (reply.edit && await applyEngineEdit(document, version, reply.edit)) validate(document);
     });
   };
 
@@ -488,40 +603,33 @@ export function activate(context: vscode.ExtensionContext): void {
     clearTimeout(pendingNsSync.get(key));
     pendingNsSync.set(
       key,
-      setTimeout(async () => {
+      setTimeout(() => void requests.run(key, async () => {
         pendingNsSync.delete(key);
         if (document.isClosed) return;
         const version = document.version;
         try {
           const service = await engine(vscode.Uri.parse(root));
-          const res = await service.request("emme/checkNamespaceBuffer", {
+          const res = await service.request("emme/editNamespaceBuffer", {
             uri: root,
             ns,
             text: document.getText(),
-          }) as {
-            diagnostics?: Array<{ range: Range; message: string; severity?: number }>;
-          };
+            documentUri: key,
+            version,
+            base: namespaceBases.get(key),
+            restore: namespaceRestores.get(key),
+            assist: document.isDirty && !manualOverrides.has(key),
+            resetGenerated: manualOverrides.has(key),
+          }) as ProjectionUpdate;
           if (document.isClosed || document.version !== version) return;
-          diagnostics.set(
-            document.uri,
-            (res.diagnostics ?? []).map(
-              (item) =>
-                new vscode.Diagnostic(
-                  new vscode.Range(
-                    item.range.start.line,
-                    item.range.start.character,
-                    item.range.end.line,
-                    item.range.end.character,
-                  ),
-                  item.message,
-                  toSeverity(item.severity),
-                ),
-            ),
-          );
+          manualOverrides.delete(key);
+          receiveDiagnostics({ uri: key, version, diagnostics: res.diagnostics ?? [] });
+          await applyDependentProjections(res.projections);
+          if (res.edit && await applyEngineEdit(document, version, res.edit)) validate(document);
         } catch (error) {
-          console.error("Emme namespace check failed", error);
+          if (document.isClosed || document.version !== version) return;
+          receiveDiagnostics({ uri: key, version, diagnostics: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, message: String(error) }] });
         }
-      }, 120),
+      }), 120),
     );
   };
 
@@ -585,22 +693,53 @@ export function activate(context: vscode.ExtensionContext): void {
     provider,
     nsProvider,
     diagnostics,
+    generatedStyle,
     vscode.workspace.registerFileSystemProvider(scheme, provider, { isCaseSensitive: true }),
     vscode.workspace.registerFileSystemProvider(NODE_TAB_SCHEME, provider, { isCaseSensitive: true }),
     vscode.workspace.registerFileSystemProvider(NAMESPACE_TAB_SCHEME, nsProvider, { isCaseSensitive: true }),
-    vscode.workspace.onDidChangeTextDocument((event) => validate(event.document)),
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      const key = event.document.uri.toString();
+      if (event.reason === vscode.TextDocumentChangeReason.Undo || event.reason === vscode.TextDocumentChangeReason.Redo) {
+        if (generatedRanges.has(key)) manualOverrides.add(key);
+        generatedRanges.delete(key);
+        namespaceRestores.delete(key);
+      } else if (generatedRanges.has(key)) {
+        const previous = generatedRanges.get(key) ?? [];
+        const next = updateGeneratedRanges(previous, event.contentChanges);
+        if (next.length < previous.length && !isApplyingUri(key)) manualOverrides.add(key);
+        generatedRanges.set(key, next);
+      }
+      renderGeneratedRanges(event.document.uri);
+      validate(event.document);
+      void handleEditorKeystroke(event).catch((error) => console.error("Emme editor action failed", error));
+    }),
     vscode.workspace.onDidOpenTextDocument(validate),
     vscode.workspace.onDidCloseTextDocument((document) => {
       const key = document.uri.toString();
+      if (client && (isProjectedScheme(document.uri.scheme) || document.uri.scheme === NAMESPACE_TAB_SCHEME)) {
+        const uri = physical(document.uri).toString();
+        const { ns } = parseNamespaceTabQuery(document.uri.query);
+        const otherView = vscode.workspace.textDocuments.some((doc) => doc !== document &&
+          isProjectedScheme(doc.uri.scheme) && physical(doc.uri).toString() === uri);
+        if (ns || !otherView) client.notify("emme/closeProjection", { uri, ns });
+      }
       clearTimeout(pendingSync.get(key));
       pendingSync.delete(key);
       clearTimeout(pendingNsSync.get(key));
       pendingNsSync.delete(key);
       synchronizedVersions.delete(key);
+      namespaceBases.delete(key);
+      namespaceRestores.delete(key);
+      generatedRanges.delete(key);
+      manualOverrides.delete(key);
+      shadowDocuments.delete(key);
       diagnostics.delete(document.uri);
     }),
     vscode.window.onDidChangeVisibleTextEditors((editors) => {
-      for (const editor of editors) void openProjection(editor.document);
+      for (const editor of editors) {
+        renderGeneratedRanges(editor.document.uri);
+        void openProjection(editor.document);
+      }
     }),
     vscode.commands.registerCommand("emme.openProjection", async (target?: vscode.Uri) => {
       if (target) {
@@ -620,6 +759,26 @@ export function activate(context: vscode.ExtensionContext): void {
       const doc = vscode.window.activeTextEditor?.document;
       if (doc) await openProjection(doc);
     }),
+    vscode.commands.registerCommand("emme.buildSavedSnapshot", async () => {
+      const uri = await resolveProjectAnchorUri();
+      if (!uri) return;
+      const hasDrafts = vscode.workspace.textDocuments.some((doc) =>
+        (doc.isDirty || shadowDocuments.has(doc.uri.toString())) &&
+        (isProjectedScheme(doc.uri.scheme) || doc.uri.scheme === NAMESPACE_TAB_SCHEME));
+      try {
+        const report = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Notification,
+          title: hasDrafts ? "Emme: Building the saved revision (draft edits excluded)" : "Emme: Building saved snapshot",
+        }, async () => {
+          const service = await engine(vscode.Uri.parse(uri));
+          const saved = await service.request("emme/savedBuildRevision", { uri }) as { graph_revision: number; manifest_sha256: string };
+          return await service.request("emme/buildSavedSnapshot", { uri, ...saved }, 180_000) as { artifact: string; graph_revision: number };
+        });
+        void vscode.window.showInformationMessage(`Emme: Built revision ${report.graph_revision} at ${report.artifact}`);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Emme build: ${String(error)}`);
+      }
+    }),
     vscode.commands.registerCommand("emme.restartLanguageServer", async () => {
       client?.stop();
       client = undefined;
@@ -633,6 +792,46 @@ export function activate(context: vscode.ExtensionContext): void {
           validate(doc);
         }
       }
+    }),
+    vscode.commands.registerCommand("emme.ticket.inspect", async (ticketId?: number) => {
+      const uri = await resolveProjectAnchorUri();
+      if (!uri) return;
+      const rawId = ticketId ?? Number(await vscode.window.showInputBox({ prompt: "EmmeTicket ID", value: "1" }));
+      if (!Number.isFinite(rawId) || rawId <= 0) return;
+      const service = await engine(vscode.Uri.parse(uri));
+      const summary = await readTicket(service, uri, rawId);
+      void vscode.window.showInformationMessage(formatTicketSummary(summary));
+    }),
+    vscode.commands.registerCommand("emme.ticket.verify", async (args?: { ticketId?: number; fnId?: string; body?: string }) => {
+      const uri = await resolveProjectAnchorUri();
+      if (!uri) return;
+      const service = await engine(vscode.Uri.parse(uri));
+      let tid = args?.ticketId;
+      if (!tid && args?.fnId) {
+        const created = await createTicket(service, uri, { node_id: args.fnId, fault_summary: "editor recovery ticket" });
+        tid = created.ticket_id;
+      }
+      if (!tid) return;
+      if (args?.body !== undefined) await draftTicket(service, uri, tid, args.body);
+      const res = await verifyTicket(service, uri, tid);
+      void vscode.window.showInformationMessage(formatTicketSummary(res));
+      return res;
+    }),
+    vscode.commands.registerCommand("emme.ticket.approveAndRerun", async (ticketId?: number) => {
+      const uri = await resolveProjectAnchorUri();
+      if (!uri) return;
+      const rawId = ticketId ?? Number(await vscode.window.showInputBox({ prompt: "Approve & Rerun EmmeTicket ID", value: "1" }));
+      if (!Number.isFinite(rawId) || rawId <= 0) return;
+      const service = await engine(vscode.Uri.parse(uri));
+      const verified = await readTicket(service, uri, rawId);
+      await approveTicket(service, uri, rawId, {
+        expected_hash: verified.verified_hash !== "none" ? verified.verified_hash : undefined,
+        acknowledge_external_effects: verified.has_blocking_external_effects,
+      });
+      const result = await rerunTicket(service, uri, rawId);
+      explorer?.refresh();
+      void vscode.window.showInformationMessage(formatTicketSummary(result));
+      return result;
     }),
     vscode.languages.registerDefinitionProvider(selector, {
       provideDefinition: async (document, position) => {
@@ -663,13 +862,23 @@ export function activate(context: vscode.ExtensionContext): void {
         const range = document.getWordRangeAtPosition(position, /[A-Za-z0-9_:]+/);
         const lineText = document.lineAt(position.line).text;
         const service = await engine(document.uri);
-        const result = await service.request("textDocument/hover", {
-          textDocument: { uri: physical(document.uri).toString() },
+        const uri = physical(document.uri).toString();
+        const version = document.version;
+        const { ns } = parseNamespaceTabQuery(document.uri.query);
+        const [result, optimization] = await Promise.all([service.request("textDocument/hover", {
+          textDocument: { uri },
           position: { line: position.line, character: position.character },
           lineText,
-        }) as { contents?: string | null };
-        if (!result?.contents) return undefined;
-        const md = new vscode.MarkdownString(result.contents);
+        }) as Promise<{ contents?: string | null }>, service.request("emme/optimizationAt", {
+          uri, ns, text: document.getText(), position,
+        }).catch(() => null) as Promise<{ width32: boolean; constant_fold: boolean; inline: string[] } | null>]);
+        if (document.isClosed || document.version !== version || (!result?.contents && !optimization)) return undefined;
+        const md = new vscode.MarkdownString(result?.contents ?? "");
+        if (optimization) {
+          md.appendMarkdown("\n\n**Optimization preview · speed**\n\n");
+          md.appendText(`32-bit narrowing: ${optimization.width32 ? "proven" : "not proven"}\nConstant folding: ${optimization.constant_fold ? "eligible" : "not indicated"}`);
+          if (optimization.inline.length) md.appendText(`\nInline: ${optimization.inline.join(", ")}`);
+        }
         md.isTrusted = false;
         return new vscode.Hover(md, range);
       },

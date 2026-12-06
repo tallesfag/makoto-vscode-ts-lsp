@@ -24,6 +24,36 @@ export function shouldHotReloadDocument(
   return scheme === "emme" || scheme === "emme-node" || scheme === "emme-ns";
 }
 
+export type GeneratedRange = { start: number; end: number; message: string };
+export type DocumentChange = { rangeOffset: number; rangeLength: number; text: string };
+
+export function updateGeneratedRanges(
+  ranges: GeneratedRange[],
+  changes: readonly DocumentChange[],
+): GeneratedRange[] {
+  const descending = [...changes].sort((a, b) => b.rangeOffset - a.rangeOffset);
+  return descending.reduce((current, change) => {
+    const changeEnd = change.rangeOffset + change.rangeLength;
+    const delta = change.text.length - change.rangeLength;
+    return current.flatMap((range) => {
+      if (changeEnd <= range.start) return [{ ...range, start: range.start + delta, end: range.end + delta }];
+      if (change.rangeOffset >= range.end) return [range];
+      return [];
+    });
+  }, ranges);
+}
+
+export function applyGeneratedRange(
+  ranges: GeneratedRange[],
+  start: number,
+  replaceLength: number,
+  newText: string,
+  message: string,
+): GeneratedRange[] {
+  const shifted = updateGeneratedRanges(ranges, [{ rangeOffset: start, rangeLength: replaceLength, text: newText }]);
+  return [...shifted, { start, end: start + newText.length, message }];
+}
+
 /** A minimal text replacement preserves the surrounding text and cursor. */
 export function projectionEdit(current: string, next: string): { start: number; end: number; text: string } | undefined {
   if (current === next) return undefined;

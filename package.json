@@ -74,6 +74,10 @@
       "command": "emme.expansion.cancel",
       "title": "Emme: Cancel Expansion"
     }, {
+      "command": "emme.buildSavedSnapshot",
+      "title": "Emme: Build Saved Snapshot",
+      "icon": "$(tools)"
+    }, {
       "command": "emme.explorer.refresh",
       "title": "Emme: Refresh Namespaces",
       "icon": "$(refresh)"
@@ -97,9 +101,22 @@
       "command": "emme.createTrait",
       "title": "Emme: New Trait",
       "icon": "$(symbol-interface)"
+    }, {
+      "command": "emme.ticket.inspect",
+      "title": "Emme: Inspect Ticket"
+    }, {
+      "command": "emme.ticket.verify",
+      "title": "Emme: Draft & Verify Ticket"
+    }, {
+      "command": "emme.ticket.approveAndRerun",
+      "title": "Emme: Approve Owner Ticket & Rerun"
     }],
     "menus": {
       "view/title": [{
+        "command": "emme.buildSavedSnapshot",
+        "when": "view == emmeNamespaces || view == emmeSidebarNamespaces",
+        "group": "navigation@0"
+      }, {
         "command": "emme.createNamespace",
         "when": "view == emmeNamespaces || view == emmeSidebarNamespaces",
         "group": "navigation@1"

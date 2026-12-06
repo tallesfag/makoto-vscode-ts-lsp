@@ -17,9 +17,14 @@ export interface NsNode {
   children?: NsNode[];
 }
 
+export const PROJECTION_SCHEME = "emme";
 export const NAMESPACE_TAB_SCHEME = "emme-ns";
 export const NODE_TAB_SCHEME = "emme-node";
 export const IDENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function isProjectedScheme(scheme: string): boolean {
+  return scheme === PROJECTION_SCHEME || scheme === NODE_TAB_SCHEME;
+}
 
 /** Strips .mw extensions from display names so raw canonical files never appear in the Emme view. */
 export function cleanDisplayLabel(raw: string): string {

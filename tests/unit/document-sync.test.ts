@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
+import { updateGeneratedRanges } from "../../src/document-sync.js";
+
+test("generated ranges follow edits before them and disappear on manual replacement", () => {
+  const ranges = [{ start: 5, end: 10, message: "Inferred integer width" }];
+  const shifted = updateGeneratedRanges(ranges, [{ rangeOffset: 0, rangeLength: 0, text: "é😀" }]);
+  expect(shifted).toEqual([{ start: 8, end: 13, message: "Inferred integer width" }]);
+  expect(updateGeneratedRanges(shifted, [{ rangeOffset: 9, rangeLength: 3, text: "i64" }])).toEqual([]);
+});
 import {
   DocumentRequests,
+  applyGeneratedRange,
   canApplyProjection,
   projectionEdit,
   shouldHotReloadDocument,
@@ -48,4 +57,11 @@ test("hot-reload refreshes clean emme/emme-node/emme-ns tabs while protecting di
   expect(shouldHotReloadDocument("emme", true, false)).toBe(false);
   expect(shouldHotReloadDocument("emme-ns", true, false)).toBe(false);
   expect(shouldHotReloadDocument("emme-node", false, true)).toBe(false);
+});
+
+test("widening replaces overlapping generated range cleanly without duplicates", () => {
+  const initial = applyGeneratedRange([], 10, 0, ": i32", "Inferred i32");
+  expect(initial).toEqual([{ start: 10, end: 15, message: "Inferred i32" }]);
+  const widened = applyGeneratedRange(initial, 12, 3, "i64", "Validated i64");
+  expect(widened).toEqual([{ start: 12, end: 15, message: "Validated i64" }]);
 });

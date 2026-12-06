@@ -1,6 +1,32 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { encodeMessage, LspFrameParser, RpcValue } from "./protocol.js";
+
+/** Resolves emme-engine-lsp binary path with env override and target/release <-> target/debug fallback. */
+export function resolveEngineCommand(
+  configured: string,
+  envOverride?: string,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (configured === "emme-engine-lsp") {
+    return envOverride || configured;
+  }
+  if (!exists(configured)) {
+    for (const [from, to] of [
+      ["/target/release/", "/target/debug/"],
+      ["/target/debug/", "/target/release/"],
+      ["\\target\\release\\", "\\target\\debug\\"],
+      ["\\target\\debug\\", "\\target\\release\\"],
+    ] as const) {
+      if (configured.includes(from)) {
+        const alt = configured.replace(from, to);
+        if (exists(alt)) return alt;
+      }
+    }
+  }
+  return configured;
+}
 
 export type EngineNotification = { method: string; params?: RpcValue };
 
@@ -49,14 +75,14 @@ export class EmmeEngineClient extends EventEmitter {
     this.write({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) });
   }
 
-  request(method: string, params?: RpcValue): Promise<RpcValue> {
+  request(method: string, params?: RpcValue, timeoutMs = this.timeoutMs): Promise<RpcValue> {
     const id = ++this.requestId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) {
-          reject(new Error(`Emme engine request '${method}' timed out after ${this.timeoutMs}ms`));
+          reject(new Error(`Emme engine request '${method}' timed out after ${timeoutMs}ms`));
         }
-      }, this.timeoutMs);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.write({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
